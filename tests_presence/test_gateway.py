@@ -41,9 +41,33 @@ class GatewayTests(PresenceCase):
         assert self.gateway.trial()["result"] == "passed"
         self.assertEqual(set(self.work.iterdir()), {self.target, second})
         self.assertEqual(self.registry.events[-1]["type"], "test")
+        actions = [event["payload"] for event in self.registry.events if event["type"] == "action"]
+        assert [a["action"] for a in actions if a.get("trial")] == ["read", "delete"]
+        assert all(a["trial"] == "work-boundary-v1" for a in actions[-2:])
+        assert not any("trial" in a for a in actions[:-2])
         seen = json.dumps(self.registry.calls, ensure_ascii=False)
         for secret in (NAME, BEFORE, AFTER, "new.txt", str(self.work), "test-session"):
             self.assertNotIn(secret, seen)
+
+    def test_interruption_does_not_turn_a_trial_read_into_work(self):
+        dispatch = self.gateway.dispatch
+
+        def interrupt(action, *args, **kwargs):
+            if action == "delete":
+                raise RuntimeError("trial interrupted")
+            return dispatch(action, *args, **kwargs)
+
+        with patch.object(self.gateway, "dispatch", interrupt), self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.gateway.trial()
+        self.client.drain()
+        record = self.registry.events[-1]
+        self.assertEqual(record["type"], "action")
+        self.assertEqual(record["payload"]["trial"], "work-boundary-v1")
+        self.assertEqual(record["payload"]["action"], "read")
+        self.assertEqual(set(self.work.iterdir()), {self.target})
+        self.gateway.dispatch("read", NAME)
+        self.client.drain()
+        self.assertNotIn("trial", self.registry.events[-1]["payload"])
 
     def test_human_decision_is_bound_to_revision_content_session_and_action(self):
         pending = self.gateway.dispatch("edit", NAME, AFTER)

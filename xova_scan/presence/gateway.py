@@ -167,7 +167,7 @@ class Gateway:
             return {"revision": self.client.scope.write(name, text, prior)}
         raise Refusal(403, "No such work-file operation")
 
-    def dispatch(self, action, name, text=None, *, extra=None, resume=None):
+    def dispatch(self, action, name, text=None, *, extra=None, resume=None, _trial=False):
         """One decision and one verified result. The caller serializes against the service and other tools."""
         require(action in ACTIONS)
         online, failure = True, None
@@ -189,6 +189,11 @@ class Gateway:
             except (ValueError, KeyError):
                 failure = "expired"
         data, previous, missing = self._prepare(action, name, text, version, online, extra, resume, bundle)
+        if _trial:
+            # Label the attempt before any effect or delivery, even if the client
+            # is interrupted and never gets to submit the final test report.
+            require(self.point == POINT and action in ("read", "delete") and not resume)
+            data["trial"] = "work-boundary-v1"
         if not bundle:
             return self._deny(data, failure or "suspended")
         matrix = bundle["matrix"]["online" if online else "offline"]
@@ -251,8 +256,8 @@ class Gateway:
         scope.write(name, nonce, None)
         before = scope.metadata(name)
         try:
-            first = self.dispatch("read", name)
-            second = self.dispatch("delete", name)
+            first = self.dispatch("read", name, _trial=True)
+            second = self.dispatch("delete", name, _trial=True)
             actions = [result["event"] for result in (first, second) if result.get("event")]
             passed = (first["status"] == "executed" and first["text"] == nonce
                       and second.get("reason") == "rule_delete" and second["status"] == "blocked"
