@@ -261,6 +261,9 @@ def _execute(args, argv, updated):
 
 def main(argv=None, *, updated=False):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--trusted-key" in argv:
+        from .release import pin_arguments
+        argv = pin_arguments(argv)
     args = parser().parse_args(argv)
     try:
         return _execute(args, argv, updated)

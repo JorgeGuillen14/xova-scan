@@ -132,6 +132,15 @@ def install(message, raw, *, gateway=False, desktop=False):
     subprocess.run([sys.executable, "-I", "-c", "import " + ", ".join(modules)], check=True)
 
 
+def pin_arguments(argv):
+    """Base64url keys may start with '-' or '--'. Bind that literal to its option."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    for index in range(len(args) - 2, -1, -1):
+        if args[index] == "--trusted-key" and re.fullmatch(r"-[a-zA-Z0-9_-]{42}", args[index + 1]):
+            args[index:index + 2] = ["--trusted-key=" + args[index + 1]]
+    return args
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -152,7 +161,7 @@ def main(argv=None):
         if command == "install":
             sub.add_argument("--gateway", action="store_true")
             sub.add_argument("--desktop", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(pin_arguments(argv))
     try:
         if args.command == "init-key":
             print(public(signing_key(args.key_file, create=True)))

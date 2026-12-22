@@ -41,6 +41,29 @@ class UpdateTests(PresenceCase):
         path.write_bytes(wheel(version))
         return release.sign(self.signer, path, serial, **kwargs), path.read_bytes()
 
+    def test_dash_prefixed_publisher_pin_for_installer_and_channel(self):
+        from xova_scan.presence import cli
+        # Generate an actual signed wheel whose public key would otherwise parse as a flag.
+        for seed in range(1000):
+            self.signer = wire.Ed25519PrivateKey.from_private_bytes(seed.to_bytes(32, "big"))
+            pin = wire.public(self.signer)
+            if pin.startswith("-"):
+                break
+        self.assertTrue(pin.startswith("-"))
+        message, _ = self.signed()
+        manifest = self.base / "release.json"
+        manifest.write_bytes(wire.canonical(message))
+        with patch("builtins.print"):
+            self.assertEqual(release.main(["verify", "--manifest", str(manifest), "--min-serial", "13",
+                                           "--trusted-key", pin, "--wheel",
+                                           str(self.base / message["message"]["filename"])]), 0)
+        with patch.object(cli, "_execute", return_value=0) as execute:
+            for prefix in ["-", "--"]:
+                pin = prefix.ljust(43, "A")
+                self.assertEqual(cli.main(["channel", "--trusted-key", pin]), 0)
+                self.assertEqual(execute.call_args[0][0].trusted_key, pin)
+        self.assertEqual(release.pin_arguments(["--trusted-key", "--help"]), ["--trusted-key", "--help"])
+
     def test_authenticated_update_replay_downgrade_and_signed_rollback(self):
         first = self.signed()
         assert updates.stage(self.vault, *first) == "91.3.0"

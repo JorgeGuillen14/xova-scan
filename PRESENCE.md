@@ -27,9 +27,9 @@ python3 -m venv "$HOME/.local/share/xova-agent"
 PY="$HOME/.local/share/xova-agent/bin/python"
 "$PY" -I -m pip install --only-binary=:all: 'cryptography==50.0.2' 'keyring>=25.6,<27' 'mcp==1.30.0'
 "$PY" -I verify.pyz verify --manifest release.json --wheel xova_scan-0.5.0-py3-none-any.whl \
-  --trusted-key "$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
+  --trusted-key="$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
 "$PY" -I verify.pyz install --gateway --manifest release.json --wheel xova_scan-0.5.0-py3-none-any.whl \
-  --trusted-key "$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
+  --trusted-key="$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
 "$PY" -I -m pip check
 ```
 
@@ -108,7 +108,7 @@ python -I "$OUT/verify.pyz" sign --key-file "$KEYDIR/publisher.key" \
 
 Generate a key only at initial provisioning. Use a new manifest file, strictly increasing serial and version for an upgrade. To return to an earlier signed wheel, sign that earlier wheel again with a higher serial and `--rollback-from` naming the installed version. A release authorization expires after 30 days by default. A staged wheel is validated again before it runs.
 
-For manual updates use `xova-presence update --manifest /approved/release.json --wheel /approved/<filename>`. For optional HTTPS distribution publish the manifest at `/xova/releases/release.json` and the signed wheel beside it. Authorize checks with `xova-presence channel --trusted-key "$PUBLISHER_PIN" --origin https://updates.example.org --auto`. Omit `--auto` to stop automatic checks. Restart the client to use newly staged code. The updater does not install new dependencies. A new interpreter, dependency set or publisher pin requires a separate managed deployment.
+For manual updates use `xova-presence update --manifest /approved/release.json --wheel /approved/<filename>`. For optional HTTPS distribution publish the manifest at `/xova/releases/release.json` and the signed wheel beside it. Authorize checks with `xova-presence channel --trusted-key="$PUBLISHER_PIN" --origin https://updates.example.org --auto`. Omit `--auto` to stop automatic checks. Restart the client to use newly staged code. The updater does not install new dependencies. A new interpreter, dependency set or publisher pin requires a separate managed deployment.
 
 ## Runtime compatibility
 
