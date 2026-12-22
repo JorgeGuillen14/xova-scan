@@ -9,6 +9,9 @@ NOTICE = {
     "byod": "Scans only the selected work folder. No host inventory. " + CONFIG,
     "limited": "Only this integration’s policy decisions and health. No application or work configuration scan.",
 }
+GITHUB_NOTICE = ("This integration also checks the local .git/config origin against the assigned GitHub project. "
+                 "Only a match or unavailable signal is reported. A mismatch can suspend this integration. "
+                 "No Git command, remote URL or configuration value is sent.")
 PRIVACY = ("Reports are attributed to the assigned employee, device, session and registered agent. The registry "
            "receives OS family, agent version, declared repository, opaque targets and request references, actions, "
            "policy outcomes and times. Autopilot can pause work for reported bypass settings or linked device risk. "

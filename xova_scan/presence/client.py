@@ -5,7 +5,7 @@ import secrets
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from . import NOTICE, PRIVACY, __version__, transport
+from . import GITHUB_NOTICE, NOTICE, PRIVACY, __version__, transport
 from .discover import changes, discover
 from .scope import Scope, root_info
 from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, now
@@ -23,7 +23,10 @@ def _private(vault, name="private"):
 
 def _validate_bundle(pin, envelope, identity, prior, *, at):
     message = verify(pin, "policy", envelope)
-    fields(message, "v", *IDENTITY, "version", "issued", "expires", "review_due", "policy", "matrix")
+    fields(message, "v", *IDENTITY, "version", "issued", "expires", "review_due", "policy", "matrix",
+           optional=("repository_check",))
+    require(message.get("repository_check") == identity.get("repository_check"),
+            "Policy work folder requirements changed", 403)
     require(integer(message["v"]) == 1 and all(message[k] == identity[k] for k in IDENTITY), "Policy scope changed", 403)
     version = integer(message["version"], 1)
     issued, expires = integer(message["issued"]), integer(message["expires"])
@@ -94,21 +97,29 @@ class Client:
 
     @property
     def scope(self):
-        return Scope(self.vault.get("scope"))
+        expected = self.vault.get("identity") or self.vault.get("expected") or {}
+        scope = Scope(self.vault.get("scope"), on_unavailable=self.flag_repository if self.vault.get("identity") else None)
+        require(scope.github_repo == (expected.get("repo") if expected.get("repository_check") else None),
+                "Check this work folder's enrollment", 403)
+        return scope
 
-    def prepare(self, origin, token, directory, repo, ownership):
+    def prepare(self, origin, token, directory, repo, ownership, *, check_github_origin=False):
         require(not self.vault.get("identity") and not self.vault.get("claim"), "Already enrolled")
         org, pin = invitation(origin, token, repo, ownership)
+        require(type(check_github_origin) is bool and not (ownership == "limited" and check_github_origin),
+                "Limited scope cannot inspect Git configuration")
+        info = root_info(directory, self.vault.root, github_repo=repo if check_github_origin else None)
+        binding = {"repository_check": "github_origin"} if check_github_origin else {}
         key = Ed25519PrivateKey.generate()
         proof = signed(key, "enroll", {"v": 1, "org": org, "public_key": public(key), "token_hash": digest(token.encode()),
-                                        "class": ownership, "repo": repo,
+                                        "class": ownership, "repo": repo, **binding,
                                         "os": platform.system(), "version": __version__, "nonce": secrets.token_hex(32)})
         with self.vault.transaction():
-            self.vault.put("scope", root_info(directory, self.vault.root))
+            self.vault.put("scope", info)
             self.vault.put("origin", origin.rstrip("/"))
             self.vault.put("private", b64(key.private_bytes_raw()))
             self.vault.put("signer", pin)
-            self.vault.put("expected", {"org": org, "repo": repo, "class": ownership})
+            self.vault.put("expected", {"org": org, "repo": repo, "class": ownership, **binding})
             self.vault.put("claim", {"token": token, "proof": proof})
             self.vault.put("state", "enrolling")
             self.vault.put("consented", now())
@@ -116,12 +127,14 @@ class Client:
     def enroll(self):
         claim = self.vault.get("claim")
         require(claim, "No invitation waiting")
+        if self.vault.get("expected").get("repository_check"):
+            self.scope.check()
         reply = self.request(self.vault.get("origin"), "enroll", claim)
         result = self._reply(reply, digest(claim["proof"]), self.vault.get("expected"))
         require(result["state"] in ("pending", "registered") and result["seq"] == 0,
                 "A new device must wait for independent review", 403)
         with self.vault.transaction():
-            self.vault.put("identity", {k: result[k] for k in IDENTITY})
+            self.vault.put("identity", {k: result[k] for k in (*IDENTITY, "repository_check") if k in result})
             self.vault.put("claim", None)
             self._save(result)
         return self.poll() if result["state"] == "registered" else result
@@ -131,7 +144,9 @@ class Client:
         require(result["challenge"] == challenge and integer(result["v"]) == 1
                 and abs(now() - integer(result["now"])) <= 300
                 and result["now"] >= self.vault.get("server_time", 0) - 2
-                and all(result[k] == v for k, v in expected.items()), "Registry reply does not match this request", 403)
+                and all(k in result and result[k] == v for k, v in expected.items()), "Registry reply does not match this request", 403)
+        require(result.get("repository_check") == expected.get("repository_check"),
+                "Repository verification requirement changed", 403)
         require(result["state"] in ("pending", "active", "suspended", "revoked", "rejected")
                 or result["state"] == "registered" and self.vault.get("claim"), "Unsupported device state", 403)
         for name in ("device", "owner", "agent"):
@@ -189,11 +204,15 @@ class Client:
         try:
             data = self.request(self.vault.get("origin"), "exchange", envelope)
             result = self._reply(data, digest(envelope), identity)
+            if kind == "poll" and body.get("github_origin") == "unavailable":
+                require(result["state"] != "active", "A changed work folder must stay suspended", 403)
             if kind == "event":
                 require(result.get("accepted") == digest(body) and result["seq"] == body["seq"],
                         "A matching evidence acknowledgement is required", 409)
             with self.vault.transaction():
                 self._save(result)
+                if kind == "poll" and body.get("github_origin") == "unavailable":
+                    self.vault.put("repository_alert", False)
             return result
         except transport.Disconnected:
             self.vault.put("error", "offline")
@@ -206,9 +225,24 @@ class Client:
                     self.vault.put("state", "access_refused")
             raise
 
+    def flag_repository(self):
+        with self.vault.transaction():
+            self.vault.put_current("bundle", None)
+            self.vault.put_current("repository_alert", True)
+            self.vault.put_current("last_event", "GitHub origin unavailable. Confirm the approved folder with your reviewer.")
+
     def poll(self):
         require(self.vault.get("private"), "This device has been offboarded", 403)
         body = {"version": __version__, "policy": self.vault.get("version", 0)}
+        if self.identity.get("repository_check") == "github_origin":
+            # A transient mismatch observed offline must reach the organization
+            # even when the local configuration changes back before reconnect.
+            if not self.vault.get("repository_alert"):
+                try:
+                    self.scope.check()
+                except (OSError, ValueError):
+                    self.flag_repository()
+            body["github_origin"] = "unavailable" if self.vault.get("repository_alert") else "match"
         pending = self.vault.get("next_private")
         if pending:
             try:
@@ -350,7 +384,10 @@ class Client:
             except Refusal:
                 pass
         pending = [row for row in self.vault.get("approvals", {}).values() if row["expires"] > now()]
-        return {"state": self.vault.get("state"), "agent_version": __version__, "repo": info.get("repo"),
+        checked = info.get("repository_check") == "github_origin"
+        return {"state": self.vault.get("state"), "repository_alert_pending": bool(self.vault.get("repository_alert")),
+                "repository_check": "github_origin" if checked else "assigned",
+                "agent_version": __version__, "repo": info.get("repo"),
                 "device": info.get("device"), "owner": info.get("owner"), "class": info.get("class"),
                 "device_key": digest(public(_private(self.vault)).encode()) if self.vault.get("private") else None,
                 "mode": policy["policy"]["mode"] if policy else "unavailable",
@@ -365,4 +402,4 @@ class Client:
                 "archived": archived, "archived_bytes": size,
                 "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,
                 "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
-                "notice": PRIVACY, "storage": "private pilot file" if self.vault.pilot else "OS credential store"}
+                "notice": PRIVACY + (" " + GITHUB_NOTICE if checked else ""), "storage": "private pilot file" if self.vault.pilot else "OS credential store"}

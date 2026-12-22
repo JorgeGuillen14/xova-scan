@@ -10,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import NOTICE, PRIVACY, __version__
+from . import GITHUB_NOTICE, NOTICE, PRIVACY, __version__
 
 
 def parser():
@@ -25,6 +25,8 @@ def parser():
     enroll.add_argument("--repo", required=True, help="Exact owner/name on your invitation")
     enroll.add_argument("--work", required=True, type=Path, help="Dedicated local work folder")
     enroll.add_argument("--accept-scope", required=True, choices=list(NOTICE), help="Confirm the collection boundary")
+    enroll.add_argument("--check-github-origin", action="store_true",
+                        help="Consent to local .git/config checks and suspension on a nonmatching GitHub origin")
     enroll.add_argument("--replace", action="store_true",
                         help="Replace an unanswered invitation or an offboarded enrollment. Archive undelivered reports.")
     enroll.add_argument("--token-stdin", action="store_true", help="Read a single invitation line from standard input")
@@ -89,13 +91,16 @@ def _enroll(args, directory):
     from .vault import Vault
     from .wire import require
     print(NOTICE[args.accept_scope], PRIVACY, sep="\n", file=sys.stderr)
+    if args.check_github_origin:
+        require(args.accept_scope != "limited", "Limited scope cannot inspect Git configuration")
+        print(GITHUB_NOTICE, file=sys.stderr)
     if args.token_stdin:
         token = sys.stdin.buffer.readline(184).decode("ascii").rstrip("\r\n")
     else:
         require(sys.stdin.isatty(), "Use an interactive prompt or --token-stdin")
         token = getpass.getpass("One-time invitation: ")
     _, registry_key = invitation(args.origin, token, args.repo, args.accept_scope)
-    root_info(args.work, directory.resolve())
+    root_info(args.work, directory.resolve(), github_repo=args.repo if args.check_github_origin else None)
     with Vault(directory, pilot=args.pilot_file_key, create=not args.replace) as vault, vault.exclusive():
         client = Client(vault)
         if args.replace:
@@ -103,7 +108,8 @@ def _enroll(args, directory):
             vault.replace_enrollment()
         else:
             updates.provision(vault, registry_key)
-        client.prepare(args.origin, token, args.work, args.repo, args.accept_scope)
+        client.prepare(args.origin, token, args.work, args.repo, args.accept_scope,
+                       check_github_origin=args.check_github_origin)
         client.enroll()
         return _result(client.status())
 
@@ -192,7 +198,7 @@ def _tool(args, client, content):
 
 def _execute(args, argv, updated):
     if args.command == "privacy":
-        return _result({"classes": NOTICE, "notice": PRIVACY})
+        return _result({"classes": NOTICE, "notice": PRIVACY, "optional_github_check": GITHUB_NOTICE})
     from . import services, updates
     from .client import Client
     from .scope import MAX_FILE

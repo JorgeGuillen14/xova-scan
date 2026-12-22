@@ -19,7 +19,51 @@ RESERVED = {"con", "prn", "aux", "nul", *(f"{kind}{i}" for kind in ("lpt", "com"
 RESTRICTED = re.compile(r"(?:^|[._ -])(?:secrets?|keys?|token|credential[s]?|passwords?|private|id_rsa|auth)(?:$|[._ -])", re.I)
 
 
-def root_info(directory, state):
+def matches_github_origin(raw, repo):
+    """Recognize only the local origin of an ordinary checkout. No Git execution or config expansion."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}", repo):
+        return False
+    if repo.lower().endswith((".git", ".")):
+        return False
+    accepted = {scheme + repo.lower() + suffix
+                for scheme in ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
+                for suffix in ("", ".git", "/", ".git/")}
+    section, origin, found = None, False, False
+    for line in raw.decode("utf-8").replace("\r\n", "\n").split("\n"):
+        line = line.strip(" \t")
+        if not line or line.startswith(("#", ";")):
+            continue
+        if "\\" in line or "\r" in line or "\x00" in line:
+            return False
+        if line.startswith("["):
+            header = re.fullmatch(r'\[([A-Za-z0-9-]+)(?:[ \t]+"([^"]+)")?\]', line)
+            if not header:
+                return False
+            section = header[1].lower()
+            if section in ("include", "includeif", "url", "extensions"):
+                return False
+            if section == "remote":
+                if origin or header[2] != "origin":
+                    return False
+                origin = True
+            continue
+        field = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)(?:[ \t]*=[ \t]*(.*))?", line)
+        if not section or not field:
+            return False
+        key, value = field[1].lower(), field[2]
+        if section == "core" and (key == "worktree" or (key == "bare" and value != "false")):
+            return False
+        if section == "remote":
+            if key == "url":
+                if found or not value or not value.isascii() or value.lower() not in accepted:
+                    return False
+                found = True
+            elif key not in ("fetch", "tagopt"):
+                return False
+    return found
+
+
+def root_info(directory, state, *, github_repo=None):
     location = Path(directory).expanduser().absolute()
     info = safe_location(location, directory=True, private=False)
     actual = location.resolve(strict=True)
@@ -27,7 +71,11 @@ def root_info(directory, state):
     require(actual != home and actual.parent != actual and actual not in home.parents
             and not actual.is_relative_to(state) and not state.is_relative_to(actual),
             "Choose a dedicated work directory separate from personal files and Presence state")
-    return {"path": str(actual), "identity": [info.st_dev, info.st_ino]}
+    result = {"path": str(actual), "identity": [info.st_dev, info.st_ino]}
+    if github_repo is not None:
+        result["github_repo"] = github_repo
+        Scope(result)
+    return result
 
 
 def _valid(parts):
@@ -65,12 +113,28 @@ def _windows_location(fd, target):
 
 
 class Scope:
-    def __init__(self, info):
+    def __init__(self, info, *, on_unavailable=None):
+        self._on_unavailable = on_unavailable
         self.directory = Path(info["path"])
         self.identity = info["identity"]
+        self.github_repo = info.get("github_repo")
         self.check()
 
     def check(self):
+        if self.github_repo is None:
+            self._root()
+        else:
+            matched = False
+            try:
+                with self._parent(".git/config") as (directory, name):
+                    matched = matches_github_origin(self._read(directory, name, 65536), self.github_repo)
+            except (ValueError, OSError, TypeError):
+                pass
+            if not matched and self._on_unavailable is not None:
+                self._on_unavailable()
+            require(matched, "Cannot confirm this work folder's approved GitHub origin. Contact your reviewer.", 403)
+
+    def _root(self):
         info = safe_location(self.directory, directory=True, private=False)
         require(self.directory.resolve(strict=True) == self.directory
                 and self.identity == [info.st_dev, info.st_ino], "The work directory changed. Ask to re-enroll.")
@@ -88,12 +152,17 @@ class Scope:
         except ValueError:
             return ""
 
-    @contextmanager
     def parent(self, name):
+        if self.github_repo is not None:
+            self.check()
+        return self._parent(name)
+
+    @contextmanager
+    def _parent(self, name):
         parts = PurePosixPath(name).parts
         require(parts and ".." not in parts and all(p not in (".", "/") and ":" not in p and "\\" not in p
                                                    for p in parts), "Invalid work path")
-        self.check()
+        self._root()
         if os.name == "nt":
             path = self.directory
             for part in parts[:-1]:
@@ -124,7 +193,10 @@ class Scope:
 
     def read(self, name, limit=MAX_FILE):
         with self.parent(name) as (directory, leaf):
-            return self._read(directory, leaf, limit)
+            data = self._read(directory, leaf, limit)
+            if self.github_repo is not None:
+                self.check()
+            return data
 
     def _read(self, directory, leaf, limit):
         before = self._inspect(directory, leaf)

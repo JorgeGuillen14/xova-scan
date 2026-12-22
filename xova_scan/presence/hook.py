@@ -31,7 +31,13 @@ def evaluate(vault, raw):
     require(type(session) is str and 0 < len(session) <= 512)
     client = Client(vault)
     with vault.exclusive():
-        scope = client.scope
+        try:
+            scope = client.scope
+        except (OSError, ValueError):
+            if client.identity.get("repository_check"):
+                client.flag_repository()
+                client.poll()
+            return denied("Check the approved work folder with your reviewer.")
         cwd = Path(data["cwd"])
         require(cwd.is_absolute() and cwd.resolve(strict=True).is_relative_to(scope.directory),
                 "Open the approved work folder first")

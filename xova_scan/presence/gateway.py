@@ -210,6 +210,13 @@ class Gateway:
         elif resume:
             return self._deny(data, "unknown_approval")
         if self.point == HOOK:
+            # Recheck the scope after a network round trip for a permission.
+            if self.client.identity.get("repository_check"):
+                try:
+                    self.client.scope.check()
+                except (OSError, ValueError):
+                    self.client.flag_repository()
+                    return self._deny(data, "unsafe_path")
             # Do not claim execution or override any client permission prompt.
             data["outcome"] = "handed_off"
             event = self._record(data, "Returned to the coding client for its own permission checks.")

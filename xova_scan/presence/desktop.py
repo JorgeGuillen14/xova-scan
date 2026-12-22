@@ -27,7 +27,10 @@ def lines(status):
         elif not status["last_contact"] or now() - status["last_contact"] > 600:
             headline = "Last contact over 10 minutes ago"
     policy = f"{status['policy']} · v{status['version']}" if status["policy"] else "No usable policy"
-    return [headline, status["repo"] or "No repository", policy,
+    assignment = status["repo"] or "No repository"
+    if status.get("repository_check") == "github_origin":
+        assignment += " · Local GitHub origin check"
+    return [headline, assignment, policy,
             f"Last contact  {_when(status['last_contact'])}",
             f"Queued reports  {status['queued']}    Requests  {len(status['requests'])}",
             ("Archive capacity reached. Contact IT." if status.get("archive_needs_attention")
