@@ -35,7 +35,7 @@ def build(directory: Path | None = None, *, pilot: bool = False) -> FastMCP:
                 # An offline result is still a real outcome. The service will deliver it later.
                 if vault.get("error") is None:
                     try:
-                        client.drain(maximum=8)
+                        client.flush_current(maximum=8)
                     except Exception:
                         pass
                 result["delivery"] = "pending" if vault.head() else ("accepted" if result.get("event") else "unconfirmed")

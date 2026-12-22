@@ -55,14 +55,13 @@ class Gateway:
             self.vault.put("last_event", message)
         return {"status": "blocked", "reason": reason, "message": message, "event": digest(event) if event else None}
 
-    def _prepare(self, action, name, text, version, online, extra, resume):
+    def _prepare(self, action, name, text, version, online, extra, resume, bundle):
         zone = classify(name)
         target = "work-file-" + _hash(self.vault, ["target", name])[:16] if zone == "work" else "withheld"
         previous, missing = None, False
         if (zone == "work" and action in ("read", "edit", "create", "delete")
-                and self.vault.get("state") == "active"):
+                and bundle is not None):
             try:
-                checked = self.client.cached()
                 scope = self.client.scope
                 if action == "create":
                     with scope.parent(name):
@@ -74,7 +73,7 @@ class Gateway:
                     else:
                         zone = "restricted"
                 elif (action == "edit" and online
-                      and checked["matrix"]["online"]["work"][action]["decision"] == "approval"):
+                      and bundle["matrix"]["online"]["work"][action]["decision"] == "approval"):
                     previous = digest(scope.read(name))
                 else:
                     scope.metadata(name)
@@ -156,13 +155,15 @@ class Gateway:
             self.vault.put("loss_count", self.vault.get("loss_count", 0) + 1)
             self.vault.put("last_event", "Blocked because the evidence queue is full. Reconnect.")
             return {"status": "blocked", "reason": "queue_full", "message": self.vault.get("last_event")}
-        data, previous, missing = self._prepare(action, name, text, version, online, extra, resume)
-        if failure or self.vault.get("state") != "active":
+        bundle = None
+        if not failure and self.vault.get("state") == "active":
+            try:
+                bundle = self.client.cached()
+            except (ValueError, KeyError):
+                failure = "expired"
+        data, previous, missing = self._prepare(action, name, text, version, online, extra, resume, bundle)
+        if not bundle:
             return self._deny(data, failure or "suspended")
-        try:
-            bundle = self.client.cached()
-        except (ValueError, KeyError):
-            return self._deny(data, "expired")
         matrix = bundle["matrix"]["online" if online else "offline"]
         data.update(matrix[data["sensitivity"]][action])
         if data["decision"] == "deny":

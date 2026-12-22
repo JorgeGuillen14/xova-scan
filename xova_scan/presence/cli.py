@@ -31,6 +31,7 @@ def parser():
     commands.add_parser("resume-enrollment", help="Retry the same signed enrollment after a lost response")
     commands.add_parser("status", help="Show last contact, policy, privacy and pending requests")
     commands.add_parser("serve", help="Report changes and refresh policy until stopped")
+    commands.add_parser("tick", help="One service cycle with durable retry and signed update checks")
     commands.add_parser("tray", help="Show desktop work status and collection scope")
     commands.add_parser("window", help="Open a local, read-only work status window")
     sync = commands.add_parser("sync", help="Refresh, send queued events and check approved configuration changes")
@@ -46,6 +47,7 @@ def parser():
     files = commands.add_parser("service-files", help="Generate new service files without installing them")
     files.add_argument("--output", type=Path, required=True, help="New output folder outside the repository")
     files.add_argument("--system", choices=("Darwin", "Windows", "Linux"), default=platform.system())
+    files.add_argument("--continuous", action="store_true", help="Keep a worker running between checks")
     files.add_argument("--tray", action="store_true", help="Include the optional tray service")
     tool = commands.add_parser("tool", help="Run a controlled work tool. Pipe UTF-8 content for create or edit.")
     tool.add_argument("action", choices=("read", "create", "edit", "delete"))
@@ -92,7 +94,7 @@ def _enroll(args, directory):
         return _result(client.status())
 
 
-def _service(vault, argv):
+def _service(vault, argv, *, once=False):
     from . import updates
     from .client import Client
     from .vault import now
@@ -100,19 +102,23 @@ def _service(vault, argv):
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    failures = 0
+    failures = vault.get("service_failures", 0) if once else 0
     while not stop.is_set():
         try:
             with vault.exclusive():
                 if vault.get("state") in ("revoked", "rejected"):
                     return 0
+                if once:
+                    remaining = vault.get("next_retry", 0) - now()
+                    if 0 < remaining <= 1000:
+                        return 0
                 connected = client.cycle()
                 failures = 0 if connected else failures + 1
                 automatic = vault.get("automatic_updates") and now() >= vault.get("next_update", 0)
                 release = (vault.get("release") or {}).get("message", {}).get("version")
             if connected and automatic:
                 try:
-                    release = updates.fetch(vault)
+                    release = updates.fetch(vault, automatic=True)
                 except Exception:
                     with vault.exclusive():
                         vault.put("update_error", "Update not installed. Check the authorized channel.")
@@ -121,7 +127,7 @@ def _service(vault, argv):
                     with vault.exclusive():
                         vault.put("next_update", now() + 86400)
                         vault.put("update_error", None)
-            if release and release != __version__:
+            if not once and release and release != __version__:
                 command = updates.launcher(vault, argv)
                 vault.close()
                 return updates.launch(command)
@@ -131,7 +137,14 @@ def _service(vault, argv):
             if failures == 1:
                 print(f"Presence cycle deferred ({type(exc).__name__}). Check local status.", file=sys.stderr)
         delay = min(900, 15 * 2 ** min(6, failures)) if failures else 60
-        stop.wait(random.uniform(0.9, 1.1) * delay)
+        delay = random.uniform(0.9, 1.1) * delay
+        if once:
+            if failures or vault.get("service_failures"):
+                with vault.exclusive(), vault.transaction():
+                    vault.put("service_failures", min(6, failures))
+                    vault.put("next_retry", int(now() + delay) if failures else 0)
+            return 0
+        stop.wait(delay)
     return 0
 
 
@@ -142,7 +155,7 @@ def _definition(args, client):
     path = folder.resolve()
     require(not path.is_relative_to(client.scope.directory) and not path.is_relative_to(client.vault.root),
             "Keep service definitions outside work and private state")
-    outputs = [definition(args.system, client.vault.root, pilot=client.vault.pilot, tray=tray)
+    outputs = [definition(args.system, client.vault.root, pilot=client.vault.pilot, tray=tray, continuous=args.continuous)
                for tray in ([False, True] if args.tray else [False])]
     folder.mkdir(mode=0o700)
     for name, data in outputs:
@@ -156,7 +169,7 @@ def _tool(args, client, content):
     result = Gateway(client).dispatch(args.action, args.path, content, resume=args.request)
     if not client.vault.get("error"):
         try:
-            client.drain(maximum=8)
+            client.flush_current(maximum=8)
         except Exception:
             pass
     result["delivery"] = "pending" if client.vault.head() else ("accepted" if result.get("event") else "unconfirmed")
@@ -197,8 +210,8 @@ def _execute(args, argv, updated):
         content = raw.decode("utf-8")
     with Vault(directory, pilot=pilot) as vault:
         client = Client(vault)
-        if command == "serve":
-            return _service(vault, argv)
+        if command in ("serve", "tick"):
+            return _service(vault, argv, once=command == "tick")
         if command == "status":
             return _result(client.status())
         if command == "update" and not args.manifest and not args.wheel:

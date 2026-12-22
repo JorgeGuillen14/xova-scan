@@ -9,7 +9,7 @@ from . import NOTICE, PRIVACY, __version__, transport
 from .discover import changes, discover
 from .scope import Scope, root_info
 from .vault import now
-from .wire import (HASH, Refusal, b64, decode, digest, fields, integer, matching, public, require, signed, verify)
+from .wire import (HASH, Refusal, b64, decode, digest, fields, integer, label, matching, public, require, signed, verify)
 
 MAX_AGE = 7 * 86400
 ACTIONS = ("read", "create", "edit", "delete", "execute", "external", "delegate", "unknown")
@@ -29,27 +29,43 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
     issued, expires = integer(message["issued"]), integer(message["expires"])
     require(version >= prior and issued <= at + 300 and 0 < expires - issued <= 86400
             and at < expires, "Expired or downgraded policy", 403)
-    definition = message["policy"]
-    require(definition["mode"] in ("observe", "govern", "autopilot")
+    definition = fields(message["policy"], "name", "mode", "cache_seconds", "offline_read",
+                        "suspend_on_bypass", "suspend_on_risk", "control", "obligation", "rules")
+    label(definition["name"])
+    for name in ("control", "obligation"):
+        if definition[name] != "":
+            matching(definition[name])
+    mode = definition["mode"]
+    require(mode in ("observe", "govern", "autopilot")
             and min(integer(message["review_due"]), issued + integer(definition["cache_seconds"], 60, 86400)) == expires
-            and type(definition["offline_read"]) is bool, "Unsupported work policy", 403)
+            and all(type(definition[k]) is bool for k in ("offline_read", "suspend_on_bypass", "suspend_on_risk"))
+            and (mode == "autopilot" or not (definition["suspend_on_bypass"] or definition["suspend_on_risk"])),
+            "Unsupported work policy", 403)
+    rules = fields(definition["rules"], *ACTIONS)
+    for action, configured in rules.items():
+        require(configured in ("allow", "deny", "approval")
+                and (action in ("read", "create", "edit") or configured == "deny")
+                and (action != "edit" or configured != "allow"), "Unsupported permission in work policy", 403)
+    # The signed table must describe exactly the human-reviewed policy. Do not
+    # execute an inconsistent compilation, even if it bears a registry signature.
     matrix = fields(message["matrix"], "online", "offline")
     for connection, zones in matrix.items():
         fields(zones, *ZONES)
         for zone, actions in zones.items():
             fields(actions, *ACTIONS)
             for action, rule in actions.items():
-                fields(rule, "decision", "reason")
-                require(rule["decision"] in ("observe", "allow", "deny", "approval"))
-                if definition["mode"] == "observe":
-                    require(rule["decision"] == "observe")
+                configured = rules[action] if zone == "work" else "deny"
+                if mode == "observe":
+                    decision, reason = "observe", "would_" + configured
+                elif zone != "work":
+                    decision, reason = "deny", zone
+                elif connection == "offline" and not (action == "read" and definition["offline_read"]
+                                                      and configured == "allow"):
+                    decision, reason = "deny", "online_required"
                 else:
-                    require(rule["decision"] != "observe")
-                    if (zone != "work" or action not in ("read", "create", "edit")
-                            or connection == "offline" and not (action == "read" and definition["offline_read"])):
-                        require(rule["decision"] == "deny", "Unsupported permission in work policy", 403)
-                    if action == "edit":
-                        require(rule["decision"] != "allow", "An edit must be reviewed", 403)
+                    decision, reason = configured, "rule_" + action
+                require(rule == {"decision": decision, "reason": reason},
+                        "Decision table differs from the approved policy", 403)
     return message
 
 
@@ -241,6 +257,16 @@ class Client:
         """Pull an authenticated cursor first. Replace expired unsent metadata with explicit loss notices."""
         if self.poll()["state"] != "active":
             return 0
+        return self.flush_current(maximum)
+
+    def flush_current(self, maximum=32):
+        """Deliver after a successful exchange in the same exclusive operation.
+
+        The reply already reconciled the cursor. A new operation always polls first,
+        including after a dropped connection or an ambiguous delivery.
+        """
+        require(not self.vault.get("error") and self.vault.get("state") == "active",
+                "Refresh before sending evidence", 409)
         count = 0
         while count < maximum and self.vault.get("state") == "active":
             head = self.vault.head()
@@ -305,7 +331,7 @@ class Client:
             online = False
         if self.vault.get("state") == "active":
             if self.scan(force=force) and online:
-                self.drain()
+                self.flush_current()
         return online
 
     def status(self):

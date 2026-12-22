@@ -102,8 +102,9 @@ def _download(origin, name, limit):
         conn.close()
 
 
-def fetch(vault):
+def fetch(vault, *, automatic=False):
     origin = vault.get("channel")
+    require(not automatic or vault.get("automatic_updates"), "Automatic updates disabled")
     require(origin, "Configure the organization's update origin first")
     manifest = json.loads(_download(origin, "release.json", 8192))
     msg = inspect_release(manifest, vault.get("release_key"))
@@ -116,7 +117,8 @@ def fetch(vault):
     require(msg["serial"] > max(vault.get("release_serial", 0), vault.get("baseline_serial", 0)), "Update channel replay")
     raw = _download(origin, msg["filename"], msg["size"])
     with vault.exclusive():
-        require(origin == vault.get("channel"), "Update origin changed")
+        require(origin == vault.get("channel") and (not automatic or vault.get("automatic_updates")),
+                "Update consent changed")
         return stage(vault, manifest, raw)
 
 

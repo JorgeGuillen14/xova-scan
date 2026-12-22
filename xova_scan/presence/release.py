@@ -1,8 +1,6 @@
 """Offline release signing, verification and installation in a dedicated virtual environment."""
 
 import argparse
-import importlib.metadata
-import importlib.util
 import io
 import json
 import os
@@ -107,6 +105,8 @@ def sign(key, path, serial, *, days=30, rollback_from=None):
 
 def install(message, raw, *, gateway=False, desktop=False):
     """Never import from an untrusted wheel or invoke dependency resolution at installation."""
+    import importlib.metadata
+    import importlib.util
     require(sys.prefix != sys.base_prefix and sys.flags.isolated, "Use python -I in a dedicated virtual environment")
     require(importlib.util.find_spec("xova_scan") is None, "Use the authenticated update command for upgrades")
     for module in ("keyring", *(["mcp"] if gateway else []), *(["pystray", "PIL", "tkinter"] if desktop else [])):
