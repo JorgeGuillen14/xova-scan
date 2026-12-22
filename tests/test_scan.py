@@ -149,7 +149,6 @@ class HostileInputTests(unittest.TestCase):
         self.apps.mkdir()
 
     def tearDown(self):
-        os.system(f"chmod -R u+rwx {self.root}")
         self.tmp.cleanup()
 
     def run_scan(self, rules=None):
@@ -241,8 +240,12 @@ class HostileInputTests(unittest.TestCase):
     def test_unreadable_folder_is_listed(self):
         locked = self.code / "locked"
         locked.mkdir()
-        os.chmod(locked, 0)
-        self.assertTrue(any("locked" in u for u in self.run_scan()["unreadable"]))
+        previous = locked.stat().st_mode & 0o777
+        locked.chmod(0)
+        try:
+            self.assertTrue(any("locked" in u for u in self.run_scan()["unreadable"]))
+        finally:
+            locked.chmod(previous)
 
     def test_bad_rules_file_exits_cleanly(self):
         bad = self.root / "rules.json"
