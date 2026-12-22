@@ -24,6 +24,36 @@ class ConnectionTests(unittest.TestCase):
                 os.environ, {"SSL_CERT_FILE": "/missing-private-root"}):
             self.assertIsNone(tls.macos_ca_bundle())
 
+    def test_file_trust_reload_has_a_hard_expiry_and_rechecks_replaced_roots(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from xova_scan.presence import tls
+        with TemporaryDirectory() as folder, patch.dict(os.environ), patch.object(tls, "_cached", None):
+            for name in ("SSL_CERT_DIR", "SSLKEYLOGFILE"):
+                os.environ.pop(name, None)
+            path = Path(folder) / "roots.pem"
+            path.write_text("first")
+            os.environ["SSL_CERT_FILE"] = str(path)
+            with patch.object(tls.ssl, "create_default_context", side_effect=lambda **options: object()) as create:
+                original = tls.transport_context()
+                self.assertIs(tls.transport_context(), original)
+                create.assert_called_once_with(cafile=str(path))
+                before = path.stat()
+                other = path.with_name("replaced")
+                other.write_text("other")
+                os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+                other.replace(path)
+                replaced = tls.transport_context()
+                self.assertIsNot(original, replaced)
+                with patch.object(tls.time, "monotonic", return_value=tls.time.monotonic() + 31):
+                    self.assertIsNot(tls.transport_context(), replaced)
+                os.environ["SSL_CERT_DIR"] = folder
+                self.assertIsNot(tls.transport_context(), tls.transport_context())
+                del os.environ["SSL_CERT_DIR"]
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    tls.transport_context()
+
     def test_https_or_numeric_loopback_only(self):
         for address in ("https://registry.example.invalid", "http://127.0.0.1:8000", "http://[::1]/"):
             transport.origin(address)
@@ -45,6 +75,32 @@ class ConnectionTests(unittest.TestCase):
 
 
 class ClientTests(PresenceCase):
+    def test_idle_handle_cannot_reuse_a_key_or_obscure_revocation(self):
+        self.admit()
+        self.vault.idle()
+        self.assertIsNone(self.vault.secret)
+        self.assertFalse(self.vault.db.in_transaction)
+        with self.assertRaises(TypeError):
+            self.vault.get("private")
+        with Vault(self.state) as other:
+            fresh = client.Client(other, request=self.registry)
+            self.assertEqual(fresh.poll()["state"], "active")
+            self.registry.state = "revoked"
+            self.assertEqual(fresh.poll()["state"], "revoked")
+            self.assertIsNone(other.get("bundle"))
+            self.assertIsNone(other.get("private"))
+
+    def test_identical_poll_can_skip_writes_but_must_verify_every_reply(self):
+        with patch("xova_scan.presence.client.now", return_value=now()), patch("support.now", return_value=now()):
+            self.admit()
+            before = self.vault.db.total_changes
+            self.client.poll()
+            self.assertEqual(self.vault.db.total_changes, before)
+            self.registry.state = "suspended"
+            self.client.poll()
+            self.assertGreater(self.vault.db.total_changes, before)
+            self.assertIsNone(self.vault.get("bundle"))
+
     def test_enrollment_is_pending_private_and_restartable(self):
         self.prepare()
         self.registry.drop_after = "enroll"

@@ -69,14 +69,15 @@ def main(*, updated=False):
     parser.add_argument("--state", type=Path)
     parser.add_argument("--pilot-file-key", action="store_true")
     args = parser.parse_args()
-    if not updated:
-        from . import updates
-        with Vault(args.state, pilot=args.pilot_file_key) as vault:
-            command = updates.launcher(vault, sys.argv[1:], mcp=True)
-        if command:
-            return updates.launch(command)
-    build(args.state, pilot=args.pilot_file_key).run(transport="stdio")
-    return 0
+    from . import updates
+    with Vault(args.state, pilot=args.pilot_file_key) as vault:
+        command = None if updated else updates.launcher(vault, sys.argv[1:], mcp=True)
+        if not command:
+            # Each call still reopens and unlocks the actual vault, including after revocation.
+            vault.idle()
+            build(args.state, pilot=args.pilot_file_key).run(transport="stdio")
+            return 0
+    return updates.launch(command)
 
 
 if __name__ == "__main__":

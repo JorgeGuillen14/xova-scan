@@ -160,11 +160,11 @@ class Client:
             require(result["last_hash"] == self.vault.get("confirmed_hash"), "Registry event digest changed", 409)
         if result["state"] == "active":
             msg = result["bundle"]["message"]
-            self.vault.put("version", msg["version"])
-            self.vault.put("bundle", result["bundle"])
-            self.vault.put("policy_digest", digest([msg["policy"], msg["matrix"]]))
+            self.vault.put_current("version", msg["version"])
+            self.vault.put_current("bundle", result["bundle"])
+            self.vault.put_current("policy_digest", digest([msg["policy"], msg["matrix"]]))
         else:
-            self.vault.put("bundle", None)
+            self.vault.put_current("bundle", None)
         # Previous local filenames are no longer needed after cancellation or expiry.
         requests = self.vault.get("approvals", {})
         active_version = result["bundle"]["message"]["version"] if result["state"] == "active" else None
@@ -176,10 +176,10 @@ class Client:
             self.vault.put("next_private", None)
             self.vault.put("scope", None)
             self.vault.put("last_event", "Offboarded. Remove the local hook, work tools and service definitions.")
-        self.vault.put("state", result["state"])
-        self.vault.put("server_time", result["now"])
-        self.vault.put("last_contact", now())
-        self.vault.put("error", None)
+        self.vault.put_current("state", result["state"])
+        self.vault.put_current("server_time", result["now"])
+        self.vault.put_current("last_contact", now())
+        self.vault.put_current("error", None)
 
     def exchange(self, kind, body, *, key=None):
         identity = self.identity

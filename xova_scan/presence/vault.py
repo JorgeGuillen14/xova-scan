@@ -138,7 +138,14 @@ class Vault:
         require(self.get("format") == 1, "Unrecognized local state")
 
     def close(self):
+        self.secret = None
         self.db.close()
+
+    def idle(self):
+        """Drop the wrapping key and retain only an idle journal handle until close."""
+        require(not self.db.in_transaction)
+        self.secret = None
+        self.db.execute("PRAGMA query_only=ON")
 
     def __enter__(self):
         return self
@@ -166,6 +173,11 @@ class Vault:
     def put(self, name, value):
         self.db.execute("""INSERT INTO state VALUES(?,?)
                            ON CONFLICT(name) DO UPDATE SET value=excluded.value""", (name, self.seal(name, value)))
+
+    def put_current(self, name, value):
+        """Avoid a new durable write when the authenticated state is identical."""
+        if canonical(self.get(name)) != canonical(value):
+            self.put(name, value)
 
     def get(self, name, default=None):
         row = self.db.execute("SELECT value FROM state WHERE name=?", (name,)).fetchone()

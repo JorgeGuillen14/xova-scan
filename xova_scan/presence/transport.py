@@ -6,7 +6,7 @@ import json
 import ssl
 from urllib.parse import urlsplit
 
-from .tls import client_context
+from .tls import client_context, transport_context
 from .wire import Refusal, canonical, require
 
 
@@ -39,7 +39,7 @@ def request(server, operation, envelope):
     parts = origin(server)
     require(operation in ("enroll", "exchange"))
     if parts.scheme == "https":
-        client = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=6, context=client_context())
+        client = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=6, context=transport_context())
     else:
         require(ipaddress.ip_address(parts.hostname).is_loopback)
         client = http.client.HTTPConnection(parts.hostname, parts.port, timeout=4)
