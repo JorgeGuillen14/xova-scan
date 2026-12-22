@@ -23,7 +23,7 @@ def _private(vault, name="private"):
 
 def _validate_bundle(pin, envelope, identity, prior, *, at):
     message = verify(pin, "policy", envelope)
-    fields(message, "v", *IDENTITY, "version", "issued", "expires", "policy", "matrix")
+    fields(message, "v", *IDENTITY, "version", "issued", "expires", "review_due", "policy", "matrix")
     require(integer(message["v"]) == 1 and all(message[k] == identity[k] for k in IDENTITY), "Policy scope changed", 403)
     version = integer(message["version"], 1)
     issued, expires = integer(message["issued"]), integer(message["expires"])
@@ -31,7 +31,7 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
             and at < expires, "Expired or downgraded policy", 403)
     definition = message["policy"]
     require(definition["mode"] in ("observe", "govern", "autopilot")
-            and integer(definition["cache_seconds"], 60, 86400) == expires - issued
+            and min(integer(message["review_due"]), issued + integer(definition["cache_seconds"], 60, 86400)) == expires
             and type(definition["offline_read"]) is bool, "Unsupported work policy", 403)
     matrix = fields(message["matrix"], "online", "offline")
     for connection, zones in matrix.items():
