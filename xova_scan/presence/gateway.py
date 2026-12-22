@@ -32,6 +32,33 @@ def _hash(vault, value):
     return hmac.new(vault.secret, b"xova-intent-v1\0" + canonical(value), hashlib.sha256).hexdigest()
 
 
+def _intent(client, session, version, point, tool, action, name, zone, previous, text, extra):
+    return _hash(client.vault, [client.identity, session, version, point, tool, action,
+                                name, zone, previous, text, extra])
+
+
+def verify_change(client, request, name, text):
+    """Compare independently reviewed bytes locally. Cannot approve, redeem or perform work."""
+    client.poll()
+    bundle = client.cached()
+    stored = next((r for r in client.vault.get("approvals", {}).values() if r["request"] == request), None)
+    require(stored and stored["point"] == POINT and stored.get("tool") in ("xova-mcp", "xova-cli")
+            and stored["action"] in ("edit", "create") and stored["expires"] > now()
+            and stored["version"] == bundle["version"] and stored["local_path"] == name
+            and bundle["matrix"]["online"]["work"][stored["action"]]["decision"] == "approval",
+            "Use a current file-tool request on this device", 409)
+    inspector = Gateway(client, tool=stored["tool"])
+    data, previous, missing = inspector._prepare(stored["action"], name, text, stored["version"],
+                                                True, None, None, bundle)
+    require(not missing and data["sensitivity"] == "work", "Check the current work file", 409)
+    candidate = _intent(client, stored["session"], stored["version"], POINT, stored["tool"],
+                        stored["action"], name, "work", previous, text, None)
+    require(hmac.compare_digest(candidate, stored["request_hash"]), "Content or original revision differs", 409)
+    return {"matches": True, "request": request, "request_hash": candidate, "action": stored["action"],
+            "version": stored["version"], "expires": stored["expires"], "point": POINT, "tool": stored["tool"],
+            "notice": "Local comparison only. A reviewer must decide separately."}
+
+
 class Gateway:
     def __init__(self, client, *, tool="xova-cli", point=POINT, session=None):
         self.client, self.vault = client, client.vault
@@ -89,8 +116,8 @@ class Gateway:
             prior = next((r for r in self.vault.get("approvals", {}).values() if r["request"] == resume), None)
             if prior:
                 session = prior["session"]
-        fingerprint = _hash(self.vault, [self.client.identity, session, version, self.point, self.tool, action,
-                                         name, zone, previous, text, extra])
+        fingerprint = _intent(self.client, session, version, self.point, self.tool, action,
+                              name, zone, previous, text, extra)
         data = {"point": self.point, "action": action, "sensitivity": zone, "request_hash": fingerprint,
                 "tool": self.tool, "online": online, "request": None, "target": target, "session": session}
         return data, previous, missing
@@ -109,7 +136,7 @@ class Gateway:
         if not prior:
             require(len(pending) < 20, "Review existing requests before submitting more", 429)
             pending[hash_id] = {**request, "expires": current + 900, "session": data["session"],
-                                "local_path": name}  # Encrypted locally. Excluded from the server request.
+                                "local_path": name, "tool": data["tool"]}  # Encrypted locally. Excluded from the server request.
             self.vault.put("approvals", pending)
         reply = self.client.exchange("request", request)
         require(reply.get("request") == identifier and reply["state"] == "active")

@@ -165,11 +165,16 @@ class Client:
             self.vault.put("policy_digest", digest([msg["policy"], msg["matrix"]]))
         else:
             self.vault.put("bundle", None)
+        # Previous local filenames are no longer needed after cancellation or expiry.
+        requests = self.vault.get("approvals", {})
+        active_version = result["bundle"]["message"]["version"] if result["state"] == "active" else None
+        current = {k: row for k, row in requests.items() if row["version"] == active_version and row["expires"] > now()}
+        if len(current) != len(requests):
+            self.vault.put("approvals", current)
         if result["state"] in ("revoked", "rejected"):
             self.vault.put("private", None)
             self.vault.put("next_private", None)
             self.vault.put("scope", None)
-            self.vault.put("approvals", {})
             self.vault.put("last_event", "Offboarded. Remove the local hook, work tools and service definitions.")
         self.vault.put("state", result["state"])
         self.vault.put("server_time", result["now"])

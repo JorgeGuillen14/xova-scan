@@ -48,6 +48,15 @@ def _request(directory, pilot, command):
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
 
 
+def request_lines(status):
+    lines = []
+    for item in status["requests"]:
+        lines.extend([f'{item["action"].capitalize()} · {item["local_path"]}',
+                      f'Policy {item["version"]} · expires {_when(item["expires"])}',
+                      item["request"], item["request_hash"], ""])
+    return "\n".join(lines) if lines else "No pending local requests."
+
+
 def _window(directory, pilot):
     import tkinter as tk
     from tkinter import ttk
@@ -65,7 +74,26 @@ def _window(directory, pilot):
         if index in (2, 5):
             ttk.Separator(content).pack(fill="x", pady=8)
     ttk.Label(content, wraplength=385, justify="left", text=PRIVACY).pack(anchor="w", pady=6)
-    ttk.Button(content, text="Sync now", command=lambda: _request(directory, pilot, "sync")).pack(anchor="w", pady=8)
+    def requests():
+        try:
+            with Vault(directory, pilot=pilot) as vault:
+                text = request_lines(Client(vault).status())
+        except Exception:
+            text = "Unlock the device credential store and try again."
+        panel = tk.Toplevel(frame)
+        panel.title("Local request details")
+        view = tk.Text(panel, width=72, height=14, wrap="char", padx=12, pady=12)
+        scroll = ttk.Scrollbar(panel, command=view.yview)
+        view.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        view.insert("1.0", text)
+        view.configure(state="disabled")
+        view.pack(fill="both", expand=True)
+
+    buttons = ttk.Frame(content)
+    buttons.pack(anchor="w", pady=8)
+    ttk.Button(buttons, text="Sync now", command=lambda: _request(directory, pilot, "sync")).pack(side="left")
+    ttk.Button(buttons, text="Local requests", command=requests).pack(side="left", padx=8)
 
     def refresh():
         for widget, value in zip(labels, _view(directory, pilot)):

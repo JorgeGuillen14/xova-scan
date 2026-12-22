@@ -53,6 +53,9 @@ def parser():
     tool.add_argument("action", choices=("read", "create", "edit", "delete"))
     tool.add_argument("path", help="Work-relative file name")
     tool.add_argument("--request", help="Resume an identical CLI request after approval")
+    check = commands.add_parser("verify-change", help="Compare a pending file request to reviewed UTF-8 text on stdin")
+    check.add_argument("request", help="Pending request reference")
+    check.add_argument("path", help="Work-relative file name")
     channel = commands.add_parser("channel", help="Pin an independent software release key")
     channel.add_argument("--trusted-key", required=True)
     channel.add_argument("--origin", help="HTTPS update origin. Omit for manual file updates only.")
@@ -204,7 +207,7 @@ def _execute(args, argv, updated):
         from . import desktop
         return desktop.run(directory, pilot, tray=command == "tray")
     content = None
-    if command == "tool" and args.action in ("create", "edit"):
+    if command == "verify-change" or (command == "tool" and args.action in ("create", "edit")):
         raw = sys.stdin.buffer.read(MAX_FILE + 1)
         require(len(raw) <= MAX_FILE, "Input exceeds the work limit")
         content = raw.decode("utf-8")
@@ -241,6 +244,9 @@ def _execute(args, argv, updated):
                 return _definition(args, client)
             elif command == "tool":
                 return _tool(args, client, content)
+            elif command == "verify-change":
+                from .gateway import verify_change
+                return _result(verify_change(client, args.request, args.path, content))
             elif command == "channel":
                 updates.configure(vault, args.trusted_key, args.origin, automatic=args.auto)
             elif command == "update":

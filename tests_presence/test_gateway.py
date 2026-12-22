@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from xova_scan.presence import hook, services, wire
-from xova_scan.presence.gateway import Gateway
+from xova_scan.presence.gateway import Gateway, verify_change
 from xova_scan.presence.scope import MAX_FILE, Scope, classify, root_info
 from support import PresenceCase
 
@@ -64,6 +64,37 @@ class GatewayTests(PresenceCase):
         self.client.drain()
         self.assertEqual(sum(e["payload"]["decision"] == "permit" for e in self.registry.events), 1)
         self.assertNotIn(NAME, json.dumps(self.registry.calls))
+
+    def test_local_comparison_verifies_the_exact_change_without_redemption_or_upload(self):
+        for tool in ("xova-cli", "xova-mcp"):
+            gateway = Gateway(self.client, tool=tool)
+            item = gateway.dispatch("edit", NAME, AFTER)
+            request = item["request"]
+            original = len(self.registry.calls)
+            from xova_scan.presence.desktop import request_lines
+            local = request_lines(self.client.status())
+            assert request in local and item["request_hash"] in local and NAME in local and AFTER not in local
+            checked = verify_change(self.client, request, NAME, AFTER)
+            assert checked["matches"] and checked["request_hash"] == item["request_hash"]
+            assert checked["tool"] == tool
+            for name, text in ((NAME, BEFORE), (NAME, AFTER + "\n"), ("other.txt", AFTER)):
+                with self.assertRaises(wire.Refusal):
+                    verify_change(self.client, request, name, text)
+            self.target.write_text("another revision")
+            with self.assertRaises(wire.Refusal):
+                verify_change(self.client, request, NAME, AFTER)
+            self.target.write_text(BEFORE)
+            assert all(kind == "poll" for kind, _ in self.registry.calls[original:])
+            assert self.registry.requests[request][0] == "pending"
+            for secret in (NAME, AFTER, BEFORE):
+                assert secret not in json.dumps([self.registry.calls, checked])
+
+    def test_stale_or_suspended_request_cannot_be_compared_or_retain_a_local_path(self):
+        item = self.gateway.dispatch("edit", NAME, AFTER)
+        self.registry.state = "suspended"
+        with self.assertRaises(wire.Refusal):
+            verify_change(self.client, item["request"], NAME, AFTER)
+        assert not self.vault.get("approvals") and self.target.read_text() == BEFORE
 
     def test_an_authorized_cli_resume_does_not_cross_into_mcp(self):
         request = self.gateway.dispatch("edit", NAME, AFTER)
