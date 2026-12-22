@@ -109,3 +109,9 @@ python -I "$OUT/verify.pyz" sign --key-file "$KEYDIR/publisher.key" \
 Generate a key only at initial provisioning. Use a new manifest file, strictly increasing serial and version for an upgrade. To return to an earlier signed wheel, sign that earlier wheel again with a higher serial and `--rollback-from` naming the installed version. A release authorization expires after 30 days by default. A staged wheel is validated again before it runs.
 
 For manual updates use `xova-presence update --manifest /approved/release.json --wheel /approved/<filename>`. For optional HTTPS distribution publish the manifest at `/xova/releases/release.json` and the signed wheel beside it. Authorize checks with `xova-presence channel --trusted-key "$PUBLISHER_PIN" --origin https://updates.example.org --auto`. Omit `--auto` to stop automatic checks. Restart the client to use newly staged code. The updater does not install new dependencies. A new interpreter, dependency set or publisher pin requires a separate managed deployment.
+
+## Runtime compatibility
+
+On first enrollment, patched SQLite engines use a local write-ahead log. The agent keeps full synchronous commits for the start of a work operation and its outcome. Older engines create a rollback journal instead. XOVA uses the upstream version threshold of 3.51.3 or later, allows the 3.44.6 and 3.50.7 fixes, and excludes the withdrawn 3.52.0 release. See [SQLite's checkpoint fix](https://sqlite.org/wal.html#the_wal_reset_bug) and [withdrawal notice](https://sqlite.org/releaselog/3_52_0.html).
+
+Check the Python runtime installed for this user with `"$PY" -I -c 'import sqlite3; print(sqlite3.sqlite_version)'`. An older runtime refuses an existing write-ahead log. Restore the supported interpreter for this installation. Do not remove or move database sidecars, and never run a device vault from a shared or synchronized folder.

@@ -19,6 +19,14 @@ MAX_QUEUE_BYTES = 8 * 1024 * 1024
 PILOT_KEY = "pilot.key"
 
 
+def supports_wal():
+    # Upstream WAL-reset fix, including the two maintained backport branches.
+    # Use rollback journals for new files on older or withdrawn releases.
+    version = sqlite3.sqlite_version_info
+    return (version >= (3, 51, 3) and version != (3, 52, 0)
+            or (3, 50, 7) <= version < (3, 51, 0) or (3, 44, 6) <= version < (3, 45, 0))
+
+
 def state_directory():
     home = Path.home()
     if platform.system() == "Darwin":
@@ -109,6 +117,18 @@ class Vault:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.execute("PRAGMA temp_store=MEMORY")
+        # New installations on patched engines can commit each outcome to
+        # the local log without creating a new journal for every transition.
+        try:
+            if not supports_wal():
+                require(self.db.execute("PRAGMA journal_mode").fetchone()[0] != "wal",
+                        "Use a patched SQLite runtime for this device", 503)
+            elif create:
+                require(self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal",
+                        "Use a local, writable installation directory", 503)
+        except BaseException:
+            self.db.close()
+            raise
         if create:
             self.db.executescript("""
                 CREATE TABLE state (name TEXT PRIMARY KEY, value BLOB NOT NULL);

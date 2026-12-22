@@ -249,6 +249,26 @@ class ClientTests(PresenceCase):
         with self.assertRaises(wire.Refusal):
             safe_location(fake)
 
+    def test_durable_journal_selection_and_visibility_across_restarts(self):
+        from xova_scan.presence import vault
+        self.assertEqual(self.vault.db.execute("PRAGMA synchronous").fetchone()[0], 2)
+        expected = "wal" if vault.supports_wal() else "delete"
+        self.assertEqual(self.vault.db.execute("PRAGMA journal_mode").fetchone()[0], expected)
+        self.admit()
+        with self.vault.transaction():
+            event = self.client.event("loss", {"count": 2, "reason": "queue_full"})
+        with Vault(self.state) as other:
+            self.assertEqual(other.head(), event)
+            self.assertEqual(other.db.execute("PRAGMA synchronous").fetchone()[0], 2)
+        if expected == "wal":
+            with patch.object(vault.sqlite3, "sqlite_version_info", (3, 45, 1)):
+                with self.assertRaisesRegex(wire.Refusal, "patched SQLite"):
+                    Vault(self.state)
+        self.vault.close()
+        with Vault(self.state) as restarted:
+            self.assertEqual(restarted.head(), event)
+            self.assertEqual(restarted.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
     def test_exclusive_lease_and_database_rollback(self):
         self.admit()
         with self.vault.exclusive(), Vault(self.state) as another:
