@@ -16,7 +16,7 @@ from xova_scan.cli import main
 
 os.environ["XOVA_SCAN_SYSTEM"] = "Darwin"  # these suites use the macOS layout; test_platforms covers the others
 
-SECRET = "sk-live-THIS-MUST-NEVER-APPEAR-123"
+SECRET = "sk-live-THIS-MUST-NEVER-APPEAR-123"  # gitleaks:allow synthetic test fixture
 
 
 def write(path: Path, text: str) -> None:
