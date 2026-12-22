@@ -32,8 +32,11 @@ def now():
     return int(time.time())
 
 
-def safe_location(path, *, directory=False, private=True):
+def safe_location(path, *, directory=False, private=True, sidecar=False):
     info = path.lstat()
+    if sidecar and info.st_nlink == 0 and stat.S_ISREG(info.st_mode):
+        # The scheduler and gateway may close the last connection concurrently on APFS.
+        info = path.lstat()
     require(not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
             "Unexpected location or link")
@@ -97,7 +100,7 @@ class Vault:
             os.close(fd)
         for suffix in ("-journal", "-wal", "-shm"):
             try:
-                safe_location(self.path.with_name("presence.db" + suffix))
+                safe_location(self.path.with_name("presence.db" + suffix), sidecar=True)
             except FileNotFoundError:
                 pass
         self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=8, isolation_level=None)

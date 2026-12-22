@@ -222,6 +222,22 @@ class ClientTests(PresenceCase):
         self.prepare()
         self.assertIsNone(self.vault.get("identity"))
 
+    def test_unlinked_journal_is_rechecked_without_accepting_a_replacement_link(self):
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from xova_scan.presence.vault import safe_location
+        dead = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_nlink=0, st_uid=0)
+        fake = Mock()
+        fake.lstat.side_effect = [dead, self.vault.path.lstat()]
+        self.assertEqual(safe_location(fake, sidecar=True).st_nlink, 1)
+        fake.lstat.side_effect = [dead, SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_nlink=2)]
+        with self.assertRaises(wire.Refusal):
+            safe_location(fake, sidecar=True)
+        fake.lstat.side_effect = [dead]
+        with self.assertRaises(wire.Refusal):
+            safe_location(fake)
+
     def test_exclusive_lease_and_database_rollback(self):
         self.admit()
         with self.vault.exclusive(), Vault(self.state) as another:
