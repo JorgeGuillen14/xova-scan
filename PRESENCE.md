@@ -1,0 +1,111 @@
+# XOVA Presence pilot
+
+Presence reports a single approved work integration to one XOVA organization. The original `xova-scan` command remains an independent, local inventory tool. It neither enrolls a device nor starts the service.
+
+## Before enrollment
+
+Use one named account, one dedicated work directory and a private state directory on a local encrypted volume. IT provides the HTTPS origin, repository label, ownership class, a short-lived invitation and an independently verified installer. Verify the organization and signer with IT over a separate channel. Do not take an origin or release key from a repository, prompt, model response or unverified download. Do not commit a token, a generated service definition or a personal installation path.
+
+| Scope accepted by the employee | What discovery reads |
+| --- | --- |
+| `managed` | Known application and command locations, potentially including personal installs, plus the work configuration below. Use only on company equipment. |
+| `byod` | Selected files in the approved work directory. No host application inventory. |
+| `limited` | No software scan. This integration still reports its health and work-tool decisions. |
+
+Work discovery checks `package.json`, `pyproject.toml`, `requirements.txt`, `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.cursor/mcp.json` and `.vscode/mcp.json`. Supported names, library or MCP package identity, model family, configuration flags and counts may be reported. A credential flag is a reason to check storage locally. It does not disclose the value or prove misuse. Unsupported tools and locations can be missed. An observed configuration does not establish use.
+
+The registry receives the employee assignment, agent and device identifiers, OS family, client version, repository label, timestamps, policy results, pseudonymous session and work-file references. The endpoint does not submit source text, prompts, file paths, credential values or browsing history to the registry. File tools return requested text to the calling AI client. Only connect a client approved for this work. The work folder may contain sensitive information even with the filename restrictions.
+
+## Install a signed release
+
+Use Python 3.11 or later and a dedicated environment. Keep the environment outside both the work folder and the state directory. Obtain the bootstrap archive `verify.pyz` and its expected digest from separate, trusted channels. Verify that digest before running it. The archive uses the organization's preinstalled dependencies. The installer never resolves a dependency or runs setup code from the candidate wheel.
+
+This example uses a POSIX shell in an approved download directory. On Windows use `py -3.13 -m venv` and the environment's `Scripts\python.exe`. Provision a reviewed dependency set or an approved wheelhouse. The optional desktop requires a Python build with Tk, Pystray 0.19.5 and a reviewed Pillow version. Omit `--desktop` for a headless agent.
+
+```sh
+python3 -m venv "$HOME/.local/share/xova-agent"
+PY="$HOME/.local/share/xova-agent/bin/python"
+"$PY" -I -m pip install --only-binary=:all: 'cryptography==50.0.2' 'keyring>=25.6,<27' 'mcp==1.30.0'
+"$PY" -I verify.pyz verify --manifest release.json --wheel xova_scan-0.5.0-py3-none-any.whl \
+  --trusted-key "$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
+"$PY" -I verify.pyz install --gateway --manifest release.json --wheel xova_scan-0.5.0-py3-none-any.whl \
+  --trusted-key "$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
+"$PY" -I -m pip check
+```
+
+The publisher pin and minimum serial come from IT. The registry's evidence key and software release key have different purposes. A signature verifies the package against the pin. It does not provide Apple notarization, Microsoft signing, proof of a clean host or protection against an attacker controlling the local account. Keep the interpreter and launcher under organizational change control.
+
+## Connect and admit
+
+Activate the environment or use its absolute executable path. `xova-presence` below is equivalent to `"$PY" -I -m xova_scan.presence.cli`. Use `--state /absolute/private/directory` before the command if there are several authorized work installations. Keep that choice consistent.
+
+```sh
+xova-presence privacy
+xova-presence enroll --origin https://registry.example.org --repo example/code \
+  --work "$HOME/work/code" --accept-scope byod
+xova-presence status
+```
+
+1. Confirm the scope first. Enter the single-use invitation at the prompt. For managed rollout, pass it on standard input with `--token-stdin`, never in command arguments or log files. It expires in 15 minutes.
+2. The credential store must be unlocked. Presence uses macOS Keychain, Windows Credential Manager or Linux Secret Service. Test-only `--pilot-file-key` stores the wrapping key beside state on Unix and must be repeated for every command. Never use it with customer data.
+3. Compare the device key fingerprint shown in `status` with the independent reviewer. A reviewer other than the issuer and employee admits the device in **Environment → Devices**. Until then the device receives no active policy.
+4. Run `xova-presence sync --scan`. The first policy is observation only. Verify scope, inventory links and assigned version in the registry. On a limited installation expect no application inventory.
+5. If a reply was lost, run `xova-presence resume-enrollment`. If the invitation was refused, obtain a new one and repeat `enroll` with `--replace`. Replacement is available for a failed enrollment or a terminated registration. Suspension requires a reviewer. Never delete the state directory to work around an enrollment problem.
+
+## Background reporting and local status
+
+```sh
+xova-presence service-files --output "$HOME/xova-service-review"
+xova-presence tick
+xova-presence status
+```
+
+This creates new definitions for review. It does not register or start a service. Deploy them as the enrolled, unprivileged user. Use a dedicated account session with the same unlocked credential store, trusted CA configuration and absolute interpreter path. The default worker exits between checks, normally once per minute. It checks for work-configuration changes on each cycle and rescans daily. It backs off after failures. `--continuous` generates definitions for a resident worker instead. Pick one mode.
+
+| Platform | Activation after administrator and employee review | Stop |
+| --- | --- | --- |
+| macOS | Install `org.xova.presence.plist` in the user's `~/Library/LaunchAgents`, check it with `plutil -lint`, then use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.xova.presence.plist"`. | `launchctl bootout "gui/$(id -u)/org.xova.presence"` |
+| Windows | Review the generated `org.xova.presence.ps1` and deploy it under the organization's script-signing policy. It registers a limited, interactive logon task named `XOVA Presence`. Check its history after logon. | Disable that task in Task Scheduler. |
+| Linux | Place `org.xova.presence.service` in `~/.config/systemd/user`, run `systemctl --user daemon-reload` and `systemctl --user enable --now org.xova.presence.service`. Verify the next tick after a manifest change. | `systemctl --user disable --now org.xova.presence.service` |
+
+With desktop dependencies installed, `xova-presence window` shows work status and local request details. `xova-presence tray` provides a separate menu. Add `--tray` at generation time for its own definition. Closing the tray leaves the worker running. The worker does not need a desktop window. Do not schedule both a generated worker and an additional timer.
+
+## Control an approved coding workflow
+
+1. In **Governance → Policies**, simulate a rule on one admitted test device. Have another eligible reviewer publish it. The latest assigned version wins, including a later fleet rollout. An all-device change also applies to future admissions. For a rollback submit the prior definition for independent publication as a new version.
+2. After `sync`, run `xova-presence integration-settings --include-guard` inside the installed environment. This prints the local MCP entry and an optional Claude Code hook. It never edits the AI client's settings. Review interpreter, state location, matcher and failure behavior.
+3. From the approved repository, register the `mcp_local` object under the server name `xova` at local scope. For example, `claude mcp add-json --scope local xova '<object>'` takes the inner object. Keep unrelated settings. Merge the reviewed `claude_settings_local` hooks into local settings through the supported configuration channel. Avoid duplicate matchers and keep personal paths out of source control. See [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp) and [hook failure handling](https://code.claude.com/docs/en/hooks). The blocking failure option for command hooks requires Claude Code 2.1.295 or later. Confirm the installed version and test the actual managed configuration.
+4. The named `xova-file-tools` point performs bounded work-relative read, create and edit operations on ordinary text files up to 128 KiB. Existing files cannot be overwritten through create. Editing needs independent approval. The safety boundary refuses links, traversal, restricted names, arbitrary commands, deletion and delegation. The integration is intentionally inactive for file effects until an enforcement policy is published. `claude-code-hook` can prevent supported native calls or return them to Claude Code for its own checks. A handoff does not establish execution. Direct programs, a disabled hook and other access paths remain outside this control.
+5. Run `xova-presence trial` on an admitted work directory with a permitted read. It creates one disposable file, checks the permitted read and prohibited deletion, verifies the file and cleans up that unchanged test file. Have a reviewer separately sample ordinary work in **Evidence → Samples**. The trial does not count as ordinary work.
+
+### Independent check of a pending change
+
+For a create or edit, use the exact proposed complete UTF-8 bytes. Compare the request reference and digest with the reviewer over a separate channel. Do not insert text in a shell command, paste it into the registry or add a newline. The local comparison refreshes policy and checks the current revision. It cannot approve, redeem or execute a change.
+
+```sh
+xova-presence verify-change "$REQUEST_ID" src/example.py < "$REVIEWED_FILE"
+```
+
+A different authorized person decides in **Attention → Requests**. Repeat an approved MCP operation in the same session with the same path and bytes. For a CLI-originated request, run `xova-presence tool edit src/example.py --request "$REQUEST_ID" < "$REVIEWED_FILE"`. A CLI cannot resume an MCP request. Changes to content, original revision, version, device or session invalidate the grant. One approval is usable once for up to 15 minutes. CLI tool exit codes are 0 for executed, 3 for blocked, 4 for pending and 1 when unconfirmed. Check the file and the queue before retrying an uncertain outcome.
+
+## Outages and offboarding
+
+* An explicit denial, a bad signature and a network outage have different meanings. Only a permitted cached read with offline reads explicitly enabled can continue during an outage. The cache expires at its signed deadline or the admission deadline, whichever comes first. Offline writes and redemptions are refused. Disconnected endpoints cannot learn about a suspension immediately.
+* The encrypted local queue holds at most 512 events or 8 MiB with space reserved before starting work. Queue exhaustion blocks new effects. Delivery is ordered and idempotent. Over-age metadata is reported as a gap after reconnect. Terminal or refused submissions can remain in a separate encrypted local archive. Review the archived count with IT before decommissioning. Protect the state directory and OS key together.
+* `xova-presence rotate` rotates the device signing key. To leave, reconnect and sync first, resolve undelivered work, run `xova-presence retire --confirm`, verify revocation at the registry, disable reviewed service and tray definitions, and remove only the XOVA-specific client entries. IT can revoke a lost device in the registry. An offline device may keep its cached read access until expiry. The organization determines the retention of encrypted local archives, old releases and OS wrapping keys. Do not remove a shared credential store.
+
+## Publisher operations
+
+Build on a controlled machine from a reviewed clean checkout. Keep the publisher's private key in a separate private directory on an encrypted volume and out of release archives. The test key from an integration run is never a production key.
+
+```sh
+python -I tools/build_bootstrap.py "$OUT/verify.pyz"
+python -I -m pip wheel --no-deps --wheel-dir "$OUT" .
+python -I "$OUT/verify.pyz" init-key --key-file "$KEYDIR/publisher.key" > "$OUT/release.pub"
+python -I "$OUT/verify.pyz" sign --key-file "$KEYDIR/publisher.key" \
+  --wheel "$OUT/xova_scan-0.5.0-py3-none-any.whl" --serial 1 --manifest "$OUT/release.json"
+```
+
+Generate a key only at initial provisioning. Use a new manifest file, strictly increasing serial and version for an upgrade. To return to an earlier signed wheel, sign that earlier wheel again with a higher serial and `--rollback-from` naming the installed version. A release authorization expires after 30 days by default. A staged wheel is validated again before it runs.
+
+For manual updates use `xova-presence update --manifest /approved/release.json --wheel /approved/<filename>`. For optional HTTPS distribution publish the manifest at `/xova/releases/release.json` and the signed wheel beside it. Authorize checks with `xova-presence channel --trusted-key "$PUBLISHER_PIN" --origin https://updates.example.org --auto`. Omit `--auto` to stop automatic checks. Restart the client to use newly staged code. The updater does not install new dependencies. A new interpreter, dependency set or publisher pin requires a separate managed deployment.
