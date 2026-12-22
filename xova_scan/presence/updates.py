@@ -87,10 +87,9 @@ def stage(vault, manifest, raw):
 
 def _download(origin, name, limit):
     import http.client
-    import ssl
     parts = transport.origin(origin)
     require(parts.scheme == "https" and re.fullmatch(r"[A-Za-z0-9_.-]+", name))
-    conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=15, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=15, context=transport.client_context())
     try:
         conn.request("GET", "/xova/releases/" + name, headers={"Accept-Encoding": "identity"})
         result = conn.getresponse()

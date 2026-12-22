@@ -13,6 +13,17 @@ from support import PresenceCase, Registry
 
 
 class ConnectionTests(unittest.TestCase):
+    def test_tls_validates_hosts_and_respects_private_ca_settings(self):
+        import ssl
+        from types import SimpleNamespace
+        from xova_scan.presence import tls
+        context = tls.client_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        with patch.object(tls, "sys", SimpleNamespace(platform="darwin")), patch.dict(
+                os.environ, {"SSL_CERT_FILE": "/missing-private-root"}):
+            self.assertIsNone(tls.macos_ca_bundle())
+
     def test_https_or_numeric_loopback_only(self):
         for address in ("https://registry.example.invalid", "http://127.0.0.1:8000", "http://[::1]/"):
             transport.origin(address)
