@@ -1,0 +1,251 @@
+"""Enroll one approved work repository, run the reporting service and inspect local activity."""
+
+import argparse
+import getpass
+import json
+import platform
+import random
+import signal
+import sys
+import threading
+from pathlib import Path
+
+from . import NOTICE, PRIVACY, __version__
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="xova-presence", description=__doc__, allow_abbrev=False)
+    cli.add_argument("--version", action="version", version=__version__)
+    cli.add_argument("--state", type=Path, help="Private installation directory, outside the work repository")
+    cli.add_argument("--pilot-file-key", action="store_true", help="Unix test only. Lower assurance than the OS vault.")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("privacy", help="Show the collection boundary without opening a vault")
+    enroll = commands.add_parser("enroll", help="Present an invitation once. Another reviewer must admit the device.")
+    enroll.add_argument("--origin", required=True, help="Organization HTTPS origin")
+    enroll.add_argument("--repo", required=True, help="Exact owner/name on your invitation")
+    enroll.add_argument("--work", required=True, type=Path, help="Dedicated local work folder")
+    enroll.add_argument("--accept-scope", required=True, choices=list(NOTICE), help="Confirm the collection boundary")
+    enroll.add_argument("--token-stdin", action="store_true", help="Read a single invitation line from standard input")
+    commands.add_parser("resume-enrollment", help="Retry the same signed enrollment after a lost response")
+    commands.add_parser("status", help="Show last contact, policy, privacy and pending requests")
+    commands.add_parser("serve", help="Report changes and refresh policy until stopped")
+    commands.add_parser("tray", help="Show desktop work status and collection scope")
+    commands.add_parser("window", help="Open a local, read-only work status window")
+    sync = commands.add_parser("sync", help="Refresh, send queued events and check approved configuration changes")
+    sync.add_argument("--scan", action="store_true", help="Also run today's scoped discovery now")
+    commands.add_parser("rotate", help="Replace this device key and confirm it with the registry")
+    retire = commands.add_parser("retire", help="Revoke this enrollment and forget the local signing key")
+    retire.add_argument("--confirm", action="store_true", required=True)
+    commands.add_parser("trial", help="Test one real read and one blocked delete on a disposable file")
+    commands.add_parser("hook", help="Claude Code PreToolUse input on standard input")
+    commands.add_parser("integration-settings", help="Print the local MCP and hook configuration for explicit review")
+    files = commands.add_parser("service-files", help="Generate new service files without installing them")
+    files.add_argument("--output", type=Path, required=True, help="New output folder outside the repository")
+    files.add_argument("--system", choices=("Darwin", "Windows", "Linux"), default=platform.system())
+    files.add_argument("--tray", action="store_true", help="Include the optional tray service")
+    tool = commands.add_parser("tool", help="Run a controlled work tool. Pipe UTF-8 content for create or edit.")
+    tool.add_argument("action", choices=("read", "create", "edit", "delete"))
+    tool.add_argument("path", help="Work-relative file name")
+    tool.add_argument("--request", help="Resume an identical CLI request after approval")
+    channel = commands.add_parser("channel", help="Pin an independent software release key")
+    channel.add_argument("--trusted-key", required=True)
+    channel.add_argument("--origin", help="HTTPS update origin. Omit for manual file updates only.")
+    channel.add_argument("--auto", action="store_true", help="Authorize daily automatic signed updates")
+    update = commands.add_parser("update", help="Stage an authenticated wheel from files or the configured HTTPS origin")
+    update.add_argument("--manifest", type=Path)
+    update.add_argument("--wheel", type=Path)
+    return cli
+
+
+def _result(data, code=0):
+    print(json.dumps(data, ensure_ascii=True, sort_keys=True, allow_nan=False, indent=2))
+    return code
+
+
+def _enroll(args, directory):
+    from . import updates
+    from .client import Client, invitation
+    from .scope import root_info
+    from .vault import Vault
+    from .wire import require
+    print(NOTICE[args.accept_scope], PRIVACY, sep="\n", file=sys.stderr)
+    if args.token_stdin:
+        token = sys.stdin.buffer.readline(184).decode("ascii").rstrip("\r\n")
+    else:
+        require(sys.stdin.isatty(), "Use an interactive prompt or --token-stdin")
+        token = getpass.getpass("One-time invitation: ")
+    _, registry_key = invitation(args.origin, token, args.repo, args.accept_scope)
+    root_info(args.work, directory.resolve())
+    with Vault(directory, pilot=args.pilot_file_key, create=True) as vault, vault.exclusive():
+        client = Client(vault)
+        updates.provision(vault, registry_key)
+        client.prepare(args.origin, token, args.work, args.repo, args.accept_scope)
+        client.enroll()
+        return _result(client.status())
+
+
+def _service(vault, argv):
+    from . import updates
+    from .client import Client
+    from .vault import now
+    client = Client(vault)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    failures = 0
+    while not stop.is_set():
+        try:
+            with vault.exclusive():
+                if vault.get("state") == "revoked":
+                    return 0
+                connected = client.cycle()
+                failures = 0 if connected else failures + 1
+                automatic = vault.get("automatic_updates") and now() >= vault.get("next_update", 0)
+                release = (vault.get("release") or {}).get("message", {}).get("version")
+            if connected and automatic:
+                try:
+                    release = updates.fetch(vault)
+                except Exception:
+                    with vault.exclusive():
+                        vault.put("update_error", "Update not installed. Check the authorized channel.")
+                        vault.put("next_update", now() + 3600)
+                else:
+                    with vault.exclusive():
+                        vault.put("next_update", now() + 86400)
+                        vault.put("update_error", None)
+            if release and release != __version__:
+                command = updates.launcher(vault, argv)
+                vault.close()
+                return updates.launch(command)
+        except Exception as exc:
+            failures += 1
+            # Paths, input, provider responses and tracebacks never go to the service log.
+            if failures == 1:
+                print(f"Presence cycle deferred ({type(exc).__name__}). Check local status.", file=sys.stderr)
+        delay = min(900, 15 * 2 ** min(6, failures)) if failures else 60
+        stop.wait(random.uniform(0.9, 1.1) * delay)
+    return 0
+
+
+def _definition(args, client):
+    from .services import definition
+    from .wire import require
+    folder = args.output.expanduser().absolute()
+    path = folder.resolve()
+    require(not path.is_relative_to(client.scope.directory) and not path.is_relative_to(client.vault.root),
+            "Keep service definitions outside work and private state")
+    outputs = [definition(args.system, client.vault.root, pilot=client.vault.pilot, tray=tray)
+               for tray in ([False, True] if args.tray else [False])]
+    folder.mkdir(mode=0o700)
+    for name, data in outputs:
+        with (folder / name).open("xb") as out:
+            out.write(data)
+    return _result({"created": [name for name, _ in outputs], "installed": False})
+
+
+def _tool(args, client, content):
+    from .gateway import Gateway
+    result = Gateway(client).dispatch(args.action, args.path, content, resume=args.request)
+    if not client.vault.get("error"):
+        try:
+            client.drain(maximum=8)
+        except Exception:
+            pass
+    result["delivery"] = "pending" if client.vault.head() else ("accepted" if result.get("event") else "unconfirmed")
+    return _result(result, {"executed": 0, "blocked": 3, "pending": 4}.get(result.get("status"), 1))
+
+
+def _execute(args, argv, updated):
+    if args.command == "privacy":
+        return _result({"classes": NOTICE, "notice": PRIVACY})
+    from . import services, updates
+    from .client import Client
+    from .scope import MAX_FILE
+    from .vault import Vault, state_directory
+    from .wire import require
+
+    command = args.command
+    directory = (args.state or state_directory()).expanduser().absolute()
+    pilot = args.pilot_file_key
+    if command == "enroll":
+        return _enroll(args, directory)
+    if not updated and command not in ("channel", "update"):
+        with Vault(directory, pilot=pilot) as vault:
+            launch = updates.launcher(vault, argv)
+        if launch:
+            return updates.launch(launch)
+    if command == "hook":
+        from .hook import run
+        return run(directory, pilot, sys.stdin.buffer)
+    if command in ("tray", "window"):
+        from . import desktop
+        return desktop.run(directory, pilot, tray=command == "tray")
+    content = None
+    if command == "tool" and args.action in ("create", "edit"):
+        raw = sys.stdin.buffer.read(MAX_FILE + 1)
+        require(len(raw) <= MAX_FILE, "Input exceeds the work limit")
+        content = raw.decode("utf-8")
+    with Vault(directory, pilot=pilot) as vault:
+        client = Client(vault)
+        if command == "serve":
+            return _service(vault, argv)
+        if command == "status":
+            return _result(client.status())
+        if command == "update" and not args.manifest and not args.wheel:
+            return _result({"verified": updates.fetch(vault), "effective": "next launch"})
+        with vault.exclusive():
+            if command == "resume-enrollment":
+                client.enroll()
+            elif command == "sync":
+                online = client.cycle(force=args.scan)
+                return _result({**client.status(), "connected": online}, 0 if online else 2)
+            elif command == "rotate":
+                client.rotate()
+            elif command == "retire":
+                client.retire()
+            elif command == "trial":
+                from .gateway import Gateway
+                result = Gateway(client).trial()
+                return _result(result, 0 if result["result"] == "passed" else 1)
+            elif command == "integration-settings":
+                client.scope.check()
+                return _result(services.integration_settings(directory, pilot=pilot))
+            elif command == "service-files":
+                return _definition(args, client)
+            elif command == "tool":
+                return _tool(args, client, content)
+            elif command == "channel":
+                updates.configure(vault, args.trusted_key, args.origin, automatic=args.auto)
+            elif command == "update":
+                require(args.manifest and args.wheel and args.manifest.stat().st_size <= 8192
+                        and args.wheel.stat().st_size <= updates.MAX_WHEEL, "Supply the signed manifest and wheel")
+                version = updates.stage(vault, json.loads(args.manifest.read_bytes()), args.wheel.read_bytes())
+                return _result({"verified": version, "effective": "next launch"})
+            else:
+                raise ValueError("Unsupported command")
+            return _result(client.status())
+
+
+def main(argv=None, *, updated=False):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser().parse_args(argv)
+    try:
+        return _execute(args, argv, updated)
+    except Exception as exc:
+        if args.command == "hook":
+            return _result({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                            "permissionDecisionReason": "XOVA could not verify the installation and work policy."}})
+        if isinstance(exc, ImportError):
+            message = "Install the signed Presence package with its required extras."
+        elif isinstance(exc, OSError):
+            message = "Check private storage and connectivity. Use resume-enrollment for an interrupted invitation."
+        elif type(exc).__name__ == "Refusal":
+            message = str(exc)
+        else:
+            message = "Could not verify this operation. Check enrollment, local state and key access."
+        print("XOVA Presence: " + message, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

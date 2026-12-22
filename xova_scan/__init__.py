@@ -1,9 +1,9 @@
 """xova-scan: find the AI on this machine and check it against your rules.
 
-Runs locally. Never opens a network connection. Never reads, stores or prints a
+The one-shot scanner runs locally without a network connection. Never reads, stores or prints a
 secret's value: only the name of the variable or config key that holds it. MCP
 commands and URLs are reduced to the program name or scheme://host. Never runs
-another program (not even git).
+another program (not even git). The separate, opt-in Presence client contacts its assigned registry.
 """
 import json
 import os
@@ -16,7 +16,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 NOTE = ("Local scan only. Nothing left this machine. Secret values were never read into the report. "
         "Finding nothing does not prove there is no AI here.")
@@ -449,7 +449,10 @@ def _strip_req(req: str) -> str:
 
 
 def _deps_from(path: Path):
-    text = _read(path)
+    return _dependencies(path, _read(path))
+
+
+def _dependencies(path: Path, text: str):
     if path.name == "package.json":
         data = json.loads(text)
         if not isinstance(data, dict):

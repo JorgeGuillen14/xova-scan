@@ -1,0 +1,215 @@
+"""Private client state. One OS-held wrapping key per installation. No secret is passed on argv."""
+
+import json
+import os
+import platform
+import secrets
+import sqlite3
+import stat
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .wire import b64, canonical, decode, digest, require
+
+MAX_EVENTS = 512
+MAX_QUEUE_BYTES = 8 * 1024 * 1024
+PILOT_KEY = "pilot.key"
+
+
+def state_directory():
+    home = Path.home()
+    if platform.system() == "Darwin":
+        return home / "Library/Application Support/XOVA/Presence"
+    if os.name == "nt":
+        return Path(os.environ["LOCALAPPDATA"]) / "XOVA/Presence"
+    return home / ".local/state/xova/presence"
+
+
+def now():
+    return int(time.time())
+
+
+def safe_location(path, *, directory=False, private=True):
+    info = path.lstat()
+    require(not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+            "Unexpected location or link")
+    if private and os.name != "nt":
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "Private user permissions required")
+    return info
+
+
+def _key(root, pilot, create):
+    if pilot:
+        require(os.name != "nt", "Use Windows Credential Manager on Windows")
+        path = root / PILOT_KEY
+        if create:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(secrets.token_bytes(32))
+                output.flush()
+                os.fsync(output.fileno())
+        require(safe_location(path).st_size == 32, "Private pilot key required")
+        return path.read_bytes()
+    # Do not select a plaintext plugin, user-customized backend or a fallback chain.
+    if os.name == "nt":
+        from keyring.backends.Windows import WinVaultKeyring as Backend
+    elif platform.system() == "Darwin":
+        from keyring.backends.macOS import Keyring as Backend
+    else:
+        from keyring.backends.SecretService import Keyring as Backend
+    vault = Backend()
+    account = digest(str(root).encode("utf-8"))
+    service = "org.xova.presence"
+    value = vault.get_password(service, account)
+    if create:
+        require(value is None, "An earlier key exists. Use its original state directory or a fresh installation.")
+        generated = b64(secrets.token_bytes(32))
+        vault.set_password(service, account, generated)
+        value = vault.get_password(service, account)
+        require(value == generated, "Credential store did not confirm the new key")
+    require(value, "Device key unavailable. Unlock the credential store")
+    return decode(value, 32)
+
+
+class Vault:
+    """The caller explicitly chooses the low-assurance file key on each pilot invocation."""
+
+    def __init__(self, directory=None, *, pilot=False, create=False):
+        path = Path(directory or state_directory()).expanduser().absolute()
+        require(path != Path.home() and path.parent != path and ".." not in path.parts, "Use a dedicated state directory")
+        if create:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        safe_location(path, directory=True)
+        self.root = path.resolve()
+        self.path = self.root / "presence.db"
+        self.pilot = pilot
+        if create:
+            require(not any(self.root.iterdir()), "This state directory is in use")
+        else:
+            safe_location(self.path)
+        self.secret = _key(self.root, pilot, create)
+        if create:
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            os.close(fd)
+        for suffix in ("-journal", "-wal", "-shm"):
+            try:
+                safe_location(self.path.with_name("presence.db" + suffix))
+            except FileNotFoundError:
+                pass
+        self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=8, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA trusted_schema=OFF")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA secure_delete=ON")
+        self.db.execute("PRAGMA temp_store=MEMORY")
+        if create:
+            self.db.executescript("""
+                CREATE TABLE state (name TEXT PRIMARY KEY, value BLOB NOT NULL);
+                CREATE TABLE queue (seq INTEGER PRIMARY KEY, at INTEGER, event BLOB NOT NULL);
+            """)
+            self.put("format", 1)
+        require(self.get("format") == 1, "Unrecognized local state")
+
+    def close(self):
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def seal(self, name, value):
+        iv = secrets.token_bytes(12)
+        return iv + AESGCM(self.secret).encrypt(iv, canonical(value), ("xova.presence.v1:" + name).encode())
+
+    def unseal(self, name, data):
+        return json.loads(AESGCM(self.secret).decrypt(data[:12], data[12:], ("xova.presence.v1:" + name).encode()))
+
+    def put(self, name, value):
+        self.db.execute("""INSERT INTO state VALUES(?,?)
+                           ON CONFLICT(name) DO UPDATE SET value=excluded.value""", (name, self.seal(name, value)))
+
+    def get(self, name, default=None):
+        row = self.db.execute("SELECT value FROM state WHERE name=?", (name,)).fetchone()
+        return self.unseal(name, row["value"]) if row else default
+
+    def pending(self):
+        return self.db.execute("SELECT count(*),coalesce(sum(length(event)),0) FROM queue").fetchone()
+
+    def room(self, reserve=1):
+        count, length = self.pending()
+        return count + reserve <= MAX_EVENTS and length + reserve * 65536 <= MAX_QUEUE_BYTES
+
+    def enqueue(self, event):
+        """Call inside a write transaction. Full queues refuse new effects, never evict unsent evidence."""
+        require(self.room(), "The evidence queue is full. Reconnect before continuing.", 507)
+        sequence = self.get("sequence", 0) + 1
+        body = {**event, "seq": sequence}
+        blob = self.seal("queue:" + str(sequence), body)
+        require(len(blob) <= 65536, "Event too large")
+        self.db.execute("INSERT INTO queue VALUES(?,?,?)", (sequence, event["observed"], blob))
+        self.put("sequence", sequence)
+        return body
+
+    def head(self):
+        row = self.db.execute("SELECT * FROM queue ORDER BY seq LIMIT 1").fetchone()
+        if not row:
+            return None
+        item = self.unseal("queue:" + str(row["seq"]), row["event"])
+        require(item["seq"] == row["seq"] and item["observed"] == row["at"], "Queue metadata changed")
+        return item
+
+    def replace(self, event):
+        sequence = event["seq"]
+        blob = self.seal("queue:" + str(sequence), event)
+        require(len(blob) <= 65536, "Event too large")
+        cursor = self.db.execute("UPDATE queue SET event=?,at=? WHERE seq=?", (blob, event["observed"], sequence))
+        require(cursor.rowcount == 1, "Evidence queue changed. Reconcile before continuing.", 409)
+
+    def accepted(self, event):
+        require(self.head() == event, "Out-of-order acknowledgement", 409)
+        self.db.execute("DELETE FROM queue WHERE seq=?", (event["seq"],))
+        self.put("confirmed", event["seq"])
+        self.put("confirmed_hash", digest(event))
+
+    @contextmanager
+    def exclusive(self, timeout=8):
+        """Serialize service, tray, hooks and tool dispatch without blocking local status reads."""
+        path = self.root / "busy.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            safe_location(path)
+            if not os.fstat(fd).st_size:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, 0)
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    require(time.monotonic() < deadline, "The work integration is busy. Try again.", 429)
+                    time.sleep(0.05)
+            yield
+        finally:
+            os.close(fd)

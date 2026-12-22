@@ -4,15 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xova-scan"
-version = "0.4.1"
-description = "Find the AI on your machine (MCP servers, AI apps, AI libraries, AI keys) and check it against your rules. Local only."
+version = "0.5.0"
+description = "Local AI discovery, with an optional enrolled work integration."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+presence = ["cryptography==50.0.2", "keyring>=25.6,<27"]
+gateway = ["cryptography==50.0.2", "keyring>=25.6,<27", "mcp==1.30.0"]
+desktop = ["cryptography==50.0.2", "keyring>=25.6,<27", "pystray==0.19.5", "pillow>=11.3,<14"]
+
 [project.scripts]
 xova-scan = "xova_scan.cli:main"
+xova-presence = "xova_scan.presence.cli:main"
+xova-file-tools = "xova_scan.presence.mcp:main"
 
 [tool.setuptools]
-packages = ["xova_scan"]
+packages = ["xova_scan", "xova_scan.presence"]
+
+[tool.setuptools.package-data]
+"xova_scan.presence" = ["identifiers.json"]

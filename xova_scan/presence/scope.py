@@ -1,0 +1,183 @@
+"""One dedicated work tree, regular files, no links and no scanning of arbitrary directories."""
+
+import os
+import re
+import secrets
+import stat
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+from .vault import safe_location
+from .wire import digest, require
+
+MAX_FILE = 128 * 1024
+ALLOWED_SUFFIX = frozenset({
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".md", ".rst", ".txt", ".css", ".html",
+    ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".rb", ".sql", ".swift", ".toml",
+})
+RESERVED = {"con", "prn", "aux", "nul", *(f"{kind}{i}" for kind in ("lpt", "com") for i in range(1, 10))}
+RESTRICTED = re.compile(r"(?:^|[._ -])(?:secrets?|keys?|token|credential[s]?|passwords?|private|id_rsa|auth)(?:$|[._ -])", re.I)
+
+
+def root_info(directory, state):
+    location = Path(directory).expanduser().absolute()
+    info = safe_location(location, directory=True, private=False)
+    actual = location.resolve(strict=True)
+    home = Path.home().resolve()
+    require(actual != home and actual.parent != actual and actual not in home.parents
+            and not actual.is_relative_to(state) and not state.is_relative_to(actual),
+            "Choose a dedicated work directory separate from personal files and Presence state")
+    return {"path": str(actual), "identity": [info.st_dev, info.st_ino]}
+
+
+def _valid(parts):
+    return 0 < len(parts) <= 16 and all(
+        re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,99}", part)
+        and not part.endswith((" ", ".")) and part.split(".")[0].casefold() not in RESERVED
+        for part in parts)
+
+
+def classify(name):
+    if type(name) is not str or not 0 < len(name) <= 500 or "\\" in name or ":" in name:
+        return "outside"
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or path.as_posix() != name:
+        return "outside"
+    if (not _valid(path.parts) or path.suffix.lower() not in ALLOWED_SUFFIX
+            or any(RESTRICTED.search(part) for part in path.parts)):
+        return "restricted"
+    return "work"
+
+
+def _windows_location(fd, target):
+    """Confirm the final opened handle stays in the selected local work tree."""
+    if os.name != "nt":
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    resolve = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+    resolve.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    resolve.restype = wintypes.DWORD
+    buf = ctypes.create_unicode_buffer(32768)
+    length = resolve(msvcrt.get_osfhandle(fd), buf, len(buf), 0)
+    require(0 < length < len(buf) and Path(buf.value.removeprefix("\\\\?\\")) == target, "Untrusted file handle")
+
+
+class Scope:
+    def __init__(self, info):
+        self.directory = Path(info["path"])
+        self.identity = info["identity"]
+        self.check()
+
+    def check(self):
+        info = safe_location(self.directory, directory=True, private=False)
+        require(self.directory.resolve(strict=True) == self.directory
+                and self.identity == [info.st_dev, info.st_ino], "The work directory changed. Ask to re-enroll.")
+        if os.name == "nt":
+            require(not self.directory.drive.startswith("\\"), "Choose a local work drive")
+
+    def relative(self, path):
+        if type(path) is not str or "\x00" in path:
+            return ""
+        raw = Path(path)
+        if not raw.is_absolute():
+            return raw.as_posix()
+        try:
+            return raw.relative_to(self.directory).as_posix()
+        except ValueError:
+            return ""
+
+    @contextmanager
+    def parent(self, name):
+        parts = PurePosixPath(name).parts
+        require(parts and ".." not in parts and all(p not in (".", "/") and ":" not in p and "\\" not in p
+                                                   for p in parts), "Invalid work path")
+        self.check()
+        if os.name == "nt":
+            path = self.directory
+            for part in parts[:-1]:
+                path /= part
+                safe_location(path, directory=True, private=False)
+            yield None, path / parts[-1]
+            return
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(self.directory, flags)
+        try:
+            info = os.fstat(directory)
+            require([info.st_dev, info.st_ino] == self.identity, "Work directory changed")
+            for part in parts[:-1]:
+                child = os.open(part, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            yield directory, parts[-1]
+        finally:
+            os.close(directory)
+
+    @staticmethod
+    def _inspect(directory, name):
+        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
+                and not (getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                "Use a single regular work file")
+        return entry
+
+    def read(self, name, limit=MAX_FILE):
+        with self.parent(name) as (directory, leaf):
+            return self._read(directory, leaf, limit)
+
+    def _read(self, directory, leaf, limit):
+        before = self._inspect(directory, leaf)
+        require(before.st_size <= limit, "File exceeds the work limit")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(leaf, flags, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            _windows_location(fd, leaf)
+            after = os.fstat(fd)
+            require(stat.S_ISREG(after.st_mode) and after.st_nlink == 1 and os.path.samestat(before, after),
+                    "Work file changed")
+            data = stream.read(limit + 1)
+            require(len(data) <= limit and b"\x00" not in data and os.fstat(fd).st_mtime_ns == after.st_mtime_ns,
+                    "A stable UTF-8 work file is required")
+            return data
+
+    def metadata(self, name):
+        with self.parent(name) as (directory, leaf):
+            info = self._inspect(directory, leaf)
+            return [info.st_ino, info.st_size, info.st_mtime_ns]
+
+    def write(self, name, text, prior):
+        """Create without clobbering, or replace only the reviewed file revision."""
+        require(classify(name) == "work" and type(text) is str, "Unsupported work file")
+        data = text.encode("utf-8")
+        require(len(data) <= MAX_FILE and b"\x00" not in data, "Use a small UTF-8 work file")
+        with self.parent(name) as (directory, leaf):
+            temporary = ".xova-write-" + secrets.token_hex(16)
+            if os.name == "nt":
+                temporary = leaf.with_name(temporary)
+            flags = os.O_WRONLY | os.O_EXCL | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            fd = os.open(temporary, flags, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    _windows_location(fd, temporary)
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                self.check()
+                if prior is None:
+                    if os.name == "nt":
+                        os.rename(temporary, leaf)  # Windows rename refuses a destination that already exists.
+                        temporary = None
+                    else:
+                        os.link(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                else:
+                    require(digest(self._read(directory, leaf, MAX_FILE)) == prior,
+                            "Work file changed. Request a new review.", 409)
+                    os.replace(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory)
+                    temporary = None
+            finally:
+                if temporary is not None:
+                    os.unlink(temporary, dir_fd=directory)
+                if directory is not None:
+                    os.fsync(directory)
+        return digest(data)

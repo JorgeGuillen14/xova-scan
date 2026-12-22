@@ -1,0 +1,77 @@
+"""Generate user-scoped service definitions. Installation is always an explicit operator step."""
+
+import os
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+from .wire import require
+
+
+def _systemd(arg):
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+
+def _powershell(arg):
+    return "'" + arg.replace("'", "''") + "'"
+
+
+def service_command(state, *, pilot=False, tray=False):
+    args = [sys.executable, "-I", "-m", "xova_scan.presence.cli", "--state", str(state)]
+    require(all(item.isprintable() for item in args), "Invalid installation path")
+    if pilot:
+        args.append("--pilot-file-key")
+    return args + (["tray"] if tray else ["serve"])
+
+
+def definition(system, state, *, pilot=False, tray=False):
+    command = service_command(state, pilot=pilot, tray=tray)
+    title = "org.xova.presence" + (".status" if tray else "")
+    if system == "Darwin":
+        return title + ".plist", plistlib.dumps({
+            "Label": title, "ProgramArguments": command, "RunAtLoad": True,
+            "KeepAlive": not tray, "ProcessType": "Interactive" if tray else "Background",
+            "ThrottleInterval": 30, "Umask": 0o077,
+            "EnvironmentVariables": {"PATH": f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        })
+    if system == "Windows":
+        require(not pilot, "Windows requires Credential Manager")
+        name = "XOVA Presence" + (" Status" if tray else "")
+        script = (
+            "$ErrorActionPreference = 'Stop'\r\n"
+            "$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name\r\n"
+            "$start = New-ScheduledTaskTrigger -AtLogOn -User $user\r\n"
+            "$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited\r\n"
+            "$action = New-ScheduledTaskAction -Execute " + _powershell(command[0])
+            + " -Argument " + _powershell(subprocess.list2cmdline(command[1:])) + "\r\n"
+            "$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew "
+            "-ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable "
+            "-RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries "
+            "-DontStopIfGoingOnBatteries\r\n"
+            "Register-ScheduledTask -TaskName " + _powershell(name)
+            + " -Principal $principal -Trigger $start -Action $action -Settings $settings\r\n"
+        )
+        return title + ".ps1", script.encode("utf-8-sig")
+    require(system == "Linux", "Unsupported service manager")
+    target = "graphical-session.target" if tray else "default.target"
+    text = ("[Unit]\nDescription=XOVA Presence" + (" status" if tray else "") + "\nAfter=network.target\n"
+            "[Service]\nType=simple\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\n"
+            "ExecStart=" + " ".join(map(_systemd, command)) + "\n"
+            "Restart=on-failure\nRestartSec=30\nTimeoutStopSec=25\n[Install]\nWantedBy=" + target + "\n")
+    return title + ".service", text.encode()
+
+
+def integration_settings(state, *, pilot=False):
+    common = service_command(state, pilot=pilot)[:-1]
+    hook = [*common, "hook"]
+    require(os.name != "nt" or not any(re.search(r"[%!&|<>^]", s) for s in hook), "Unsafe Windows installation path")
+    command = subprocess.list2cmdline(hook) if os.name == "nt" else shlex.join(hook)
+    # Limit the hook to Claude native tools. XOVA's own stdio server enforces its policy independently.
+    return {"claude_project_settings": {"hooks": {"PreToolUse": [{
+        "matcher": "^(Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|WebFetch|WebSearch)$",
+        "hooks": [{"type": "command", "command": command, "timeout": 30}]
+    }]}}, "mcp_project_config": {"mcpServers": {"xova": {"command": common[0],
+        "args": ["-I", "-m", "xova_scan.presence.mcp", *common[4:]]}}}}

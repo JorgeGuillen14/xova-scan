@@ -1,0 +1,315 @@
+"""Authenticated client, policy cache and ordered delivery. Mutating callers hold Vault.exclusive()."""
+
+import platform
+import secrets
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from . import NOTICE, PRIVACY, __version__, transport
+from .discover import changes, discover
+from .scope import Scope, root_info
+from .vault import now
+from .wire import (HASH, Refusal, b64, decode, digest, fields, integer, matching, public, require, signed, verify)
+
+MAX_AGE = 7 * 86400
+ACTIONS = ("read", "create", "edit", "delete", "execute", "external", "delegate", "unknown")
+ZONES = ("work", "restricted", "outside")
+IDENTITY = ("org", "device", "owner", "agent", "repo", "class")
+
+
+def _private(vault, name="private"):
+    return Ed25519PrivateKey.from_private_bytes(decode(vault.get(name), 32))
+
+
+def _validate_bundle(pin, envelope, identity, prior, *, at):
+    message = verify(pin, "policy", envelope)
+    fields(message, "v", *IDENTITY, "version", "issued", "expires", "policy", "matrix")
+    require(integer(message["v"]) == 1 and all(message[k] == identity[k] for k in IDENTITY), "Policy scope changed", 403)
+    version = integer(message["version"], 1)
+    issued, expires = integer(message["issued"]), integer(message["expires"])
+    require(version >= prior and issued <= at + 300 and 0 < expires - issued <= 86400
+            and at < expires, "Expired or downgraded policy", 403)
+    definition = message["policy"]
+    require(definition["mode"] in ("observe", "govern", "autopilot")
+            and integer(definition["cache_seconds"], 60, 86400) == expires - issued
+            and type(definition["offline_read"]) is bool, "Unsupported work policy", 403)
+    matrix = fields(message["matrix"], "online", "offline")
+    for connection, zones in matrix.items():
+        fields(zones, *ZONES)
+        for zone, actions in zones.items():
+            fields(actions, *ACTIONS)
+            for action, rule in actions.items():
+                fields(rule, "decision", "reason")
+                require(rule["decision"] in ("observe", "allow", "deny", "approval"))
+                if definition["mode"] == "observe":
+                    require(rule["decision"] == "observe")
+                else:
+                    require(rule["decision"] != "observe")
+                    if (zone != "work" or action not in ("read", "create", "edit")
+                            or connection == "offline" and not (action == "read" and definition["offline_read"])):
+                        require(rule["decision"] == "deny", "Unsupported permission in work policy", 403)
+                    if action == "edit":
+                        require(rule["decision"] != "allow", "An edit must be reviewed", 403)
+    return message
+
+
+def invitation(origin, token, repo, ownership):
+    transport.origin(origin)
+    require(ownership in NOTICE, "Select the approved device class")
+    matching(repo, r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+    parts = token.split(".")
+    require(len(parts) == 4 and parts[0] == "xova1", "Use the one-time enrollment invitation")
+    _, org, pin, nonce = parts
+    matching(org, r"org-[0-9a-f]{24}")
+    decode(pin, 32)
+    decode(nonce, 32)
+    return org, pin
+
+
+class Client:
+    def __init__(self, vault, *, request=transport.request):
+        self.vault, self.request = vault, request
+
+    @property
+    def identity(self):
+        data = self.vault.get("identity")
+        require(data, "Finish enrollment before using this integration", 403)
+        return data
+
+    @property
+    def scope(self):
+        return Scope(self.vault.get("scope"))
+
+    def prepare(self, origin, token, directory, repo, ownership):
+        require(not self.vault.get("identity") and not self.vault.get("claim"), "Already enrolled")
+        org, pin = invitation(origin, token, repo, ownership)
+        key = Ed25519PrivateKey.generate()
+        proof = signed(key, "enroll", {"v": 1, "org": org, "public_key": public(key), "token_hash": digest(token.encode()),
+                                        "class": ownership, "repo": repo,
+                                        "os": platform.system(), "version": __version__, "nonce": secrets.token_hex(32)})
+        with self.vault.transaction():
+            self.vault.put("scope", root_info(directory, self.vault.root))
+            self.vault.put("origin", origin.rstrip("/"))
+            self.vault.put("private", b64(key.private_bytes_raw()))
+            self.vault.put("signer", pin)
+            self.vault.put("expected", {"org": org, "repo": repo, "class": ownership})
+            self.vault.put("claim", {"token": token, "proof": proof})
+            self.vault.put("state", "enrolling")
+            self.vault.put("consented", now())
+
+    def enroll(self):
+        claim = self.vault.get("claim")
+        require(claim, "No invitation waiting")
+        reply = self.request(self.vault.get("origin"), "enroll", claim)
+        result = self._reply(reply, digest(claim["proof"]), self.vault.get("expected"))
+        require(result["state"] == "pending" and result["seq"] == 0,
+                "A new device must wait for independent review", 403)
+        with self.vault.transaction():
+            self.vault.put("identity", {k: result[k] for k in IDENTITY})
+            self.vault.put("claim", None)
+            self._save(result)
+        return result
+
+    def _reply(self, envelope, challenge, expected):
+        result = verify(self.vault.get("signer"), "reply", envelope)
+        require(result["challenge"] == challenge and integer(result["v"]) == 1
+                and abs(now() - integer(result["now"])) <= 300
+                and result["now"] >= self.vault.get("server_time", 0) - 2
+                and all(result[k] == v for k, v in expected.items()), "Registry reply does not match this request", 403)
+        require(result["state"] in ("pending", "active", "suspended", "revoked"), "Unsupported device state", 403)
+        for name in ("device", "owner", "agent"):
+            matching(result[name])
+        integer(result["seq"])
+        if result["seq"]:
+            matching(result["last_hash"], HASH)
+        if result["state"] == "active":
+            bundle = _validate_bundle(self.vault.get("signer"), result["bundle"], result,
+                                      self.vault.get("version", 0), at=now())
+            require(bundle["issued"] == result["now"] and bundle["expires"] > result["now"], "Stale policy")
+            fingerprint = digest([bundle["policy"], bundle["matrix"]])
+            if self.vault.get("version") == bundle["version"]:
+                require(fingerprint == self.vault.get("policy_digest"), "Policy changed without a new version", 403)
+        return result
+
+    def _save(self, result):
+        confirmed = self.vault.get("confirmed", 0)
+        require(result["seq"] in (confirmed, confirmed + 1), "Registry sequence changed. Stop and reconcile.", 409)
+        if result["seq"] == confirmed + 1:
+            head = self.vault.head()
+            require(head and head["seq"] == result["seq"] and digest(head) == result["last_hash"],
+                    "Evidence cannot be reconciled", 409)
+            self.vault.accepted(head)
+        else:
+            require(result["last_hash"] == self.vault.get("confirmed_hash"), "Registry event digest changed", 409)
+        if result["state"] == "active":
+            msg = result["bundle"]["message"]
+            self.vault.put("version", msg["version"])
+            self.vault.put("bundle", result["bundle"])
+            self.vault.put("policy_digest", digest([msg["policy"], msg["matrix"]]))
+        else:
+            self.vault.put("bundle", None)
+        self.vault.put("state", result["state"])
+        self.vault.put("server_time", result["now"])
+        self.vault.put("last_contact", now())
+        self.vault.put("error", None)
+
+    def exchange(self, kind, body, *, key=None):
+        identity = self.identity
+        envelope = signed(key or _private(self.vault), "exchange", {"v": 1, "org": identity["org"],
+                          "device": identity["device"], "kind": kind, "sent": now(),
+                          "nonce": secrets.token_hex(32), "body": body})
+        try:
+            data = self.request(self.vault.get("origin"), "exchange", envelope)
+            result = self._reply(data, digest(envelope), identity)
+            if kind == "event":
+                require(result.get("accepted") == digest(body) and result["seq"] == body["seq"],
+                        "A matching evidence acknowledgement is required", 409)
+            with self.vault.transaction():
+                self._save(result)
+            return result
+        except transport.Disconnected:
+            self.vault.put("error", "offline")
+            raise
+        except Exception as exc:
+            with self.vault.transaction():
+                self.vault.put("bundle", None)
+                self.vault.put("error", "verification_failed")
+                if isinstance(exc, Refusal) and exc.status in (401, 403):
+                    self.vault.put("state", "access_refused")
+            raise
+
+    def poll(self):
+        body = {"version": __version__, "policy": self.vault.get("version", 0)}
+        pending = self.vault.get("next_private")
+        if pending:
+            try:
+                result = self.exchange("poll", body, key=_private(self.vault, "next_private"))
+            except Refusal as exc:
+                if exc.status != 401:
+                    raise
+                result = self.exchange("poll", body)
+                self.vault.put("next_private", None)
+                return result
+            self._finish_rotation()
+            return result
+        return self.exchange("poll", body)
+
+    def rotate(self):
+        self.poll()
+        require(self.vault.get("state") == "active" and not self.vault.head(), "Sync before rotating", 409)
+        current, next_key = _private(self.vault), Ed25519PrivateKey.generate()
+        self.vault.put("next_private", b64(next_key.private_bytes_raw()))
+        proof = signed(next_key, "rotate", {"org": self.identity["org"], "device": self.identity["device"],
+                                           "old_key": public(current), "new_key": public(next_key)})
+        self.exchange("rotate", {"new_key": public(next_key), "proof": proof})
+        self._finish_rotation()
+
+    def _finish_rotation(self):
+        with self.vault.transaction():
+            self.vault.put("private", self.vault.get("next_private"))
+            self.vault.put("next_private", None)
+
+    def retire(self):
+        require(not self.vault.head(), "Sync pending work before offboarding", 409)
+        result = self.exchange("retire", {})
+        require(result["state"] == "revoked")
+        with self.vault.transaction():
+            self.vault.put("private", None)
+            self.vault.put("next_private", None)
+            self.vault.put("approvals", {})
+            self.vault.put("scope", None)
+
+    def cached(self):
+        bundle = self.vault.get("bundle")
+        require(self.vault.get("state") == "active" and bundle, "Device is not approved for work", 403)
+        current = now()
+        require(current >= self.vault.get("last_contact", 0) - 2, "Check the local clock", 403)
+        message = _validate_bundle(self.vault.get("signer"), bundle, self.identity,
+                                   self.vault.get("version", 0), at=current)
+        require(self.vault.get("policy_digest") == digest([message["policy"], message["matrix"]]),
+                "Unrecognized policy revision", 403)
+        return message
+
+    def event(self, kind, payload, *, at=None):
+        return self.vault.enqueue({"type": kind, "observed": now() if at is None else at,
+                                   "policy": self.vault.get("version"), "payload": payload})
+
+    def drain(self, maximum=32):
+        """Pull an authenticated cursor first. Replace expired unsent metadata with explicit loss notices."""
+        if self.poll()["state"] != "active":
+            return 0
+        count = 0
+        while count < maximum and self.vault.get("state") == "active":
+            head = self.vault.head()
+            if not head:
+                break
+            if head["observed"] < now() - MAX_AGE + 300:
+                head = {"seq": head["seq"], "type": "loss", "policy": self.vault.get("version"), "observed": now(),
+                        "payload": {"count": 1, "reason": "expired"}}
+                self.vault.replace(head)
+            self.exchange("event", head)
+            count += 1
+        if self.vault.get("state") == "active" and self.vault.get("loss_count") and self.vault.room():
+            with self.vault.transaction():
+                self.event("loss", {"count": self.vault.get("loss_count"), "reason": "queue_full"})
+                self.vault.put("loss_count", 0)
+        return count
+
+    def scan(self, *, force=False):
+        self.cached()
+        ownership = self.identity["class"]
+        if ownership == "limited":
+            return False
+        scope = self.scope
+        fingerprint = changes(scope)
+        if not force and (fingerprint == self.vault.get("scan_files")
+                          and now() - self.vault.get("last_scan", 0) < 86400):
+            return False
+        report = discover(scope, ownership)
+        with self.vault.transaction():
+            self.event("discovery", report)
+            self.vault.put("last_scan", now())
+            self.vault.put("scan_files", fingerprint)
+            self.vault.put("scan_count", len(report["items"]))
+            self.vault.put("last_event", "Partial work scan" if report["partial"] else "Work scan complete")
+        return True
+
+    def cycle(self, *, force=False):
+        if self.vault.get("state") == "revoked":
+            return False
+        if self.vault.get("claim"):
+            self.enroll()
+        online = True
+        try:
+            self.drain()
+        except transport.Disconnected:
+            online = False
+        if self.vault.get("state") == "active":
+            if self.scan(force=force) and online:
+                self.drain()
+        return online
+
+    def status(self):
+        info = self.vault.get("identity", {})
+        bundle = self.vault.get("bundle")
+        policy = None
+        if bundle:
+            try:
+                policy = self.cached()
+            except Refusal:
+                pass
+        pending = [row for row in self.vault.get("approvals", {}).values() if row["expires"] > now()]
+        return {"state": self.vault.get("state"), "agent_version": __version__, "repo": info.get("repo"),
+                "device": info.get("device"), "owner": info.get("owner"), "class": info.get("class"),
+                "device_key": digest(public(_private(self.vault)).encode()) if self.vault.get("private") else None,
+                "mode": policy["policy"]["mode"] if policy else "unavailable",
+                "policy": policy["policy"]["name"] if policy else None,
+                "version": self.vault.get("version"), "expires": policy["expires"] if policy else None,
+                "offline_read": bool(policy and policy["policy"]["offline_read"]),
+                "channel": bool(self.vault.get("channel")), "automatic_updates": self.vault.get("automatic_updates", False),
+                "update_error": self.vault.get("update_error"),
+                "staged_version": (self.vault.get("release") or {}).get("message", {}).get("version"),
+                "last_contact": self.vault.get("last_contact"), "last_scan": self.vault.get("last_scan"),
+                "error": self.vault.get("error"), "last_event": self.vault.get("last_event"),
+                "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "notice": PRIVACY, "storage": "private pilot file" if self.vault.pilot else "OS credential store"}
