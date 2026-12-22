@@ -2,11 +2,17 @@
 
 from .. import __version__
 
+CONFIG = ("Reports approved work configuration names, supported libraries, model family, MCP counts, "
+          "whether credentials appear configured, and signals for XOVA hooks and permission bypass settings.")
 NOTICE = {
-    "managed": "Reports known AI app and CLI names, supported work configuration, policy decisions and health.",
-    "byod": "Only the chosen work folder's supported configuration, policy decisions and health. No host inventory.",
-    "limited": "Only this integration's policy decisions and health. No application or work configuration scan.",
+    "managed": "Also reports known AI apps and command-line tools on this computer, including personal installs. " + CONFIG,
+    "byod": "Scans only the selected work folder. No host inventory. " + CONFIG,
+    "limited": "Only this integration’s policy decisions and health. No application or work configuration scan.",
 }
-PRIVACY = ("The registry gets device, OS family, agent version, work repository label, opaque file identifiers, "
-           "policy outcomes and timestamps. Prompts, source text, local paths, key values, personal accounts "
-           "and browsing history are excluded. Work tools return requested file content to the calling AI client.")
+PRIVACY = ("Reports are attributed to the assigned employee, device, session and registered agent. The registry "
+           "receives OS family, agent version, declared repository, opaque targets and request references, actions, "
+           "policy outcomes and times. Autopilot can pause work for reported bypass settings or linked device risk. "
+           "No prompts, source text, local paths, key values, personal accounts or browser history are sent to the "
+           "registry. Work tools return requested file content to the calling AI client. Local status can show file "
+           "names for requests. The work tools support small ordinary text files. Deletion is always refused. "
+           "An optional Claude guard can also block commands, search, other MCP tools and delegation.")

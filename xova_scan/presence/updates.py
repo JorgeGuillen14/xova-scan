@@ -11,7 +11,7 @@ import sys
 from . import __version__, transport
 from .vault import safe_location
 from .release import MAX_WHEEL, inspect_release, verify_wheel, version
-from .wire import decode, fields, integer, require
+from .wire import HASH, decode, fields, integer, matching, require
 
 BOOT = ("import sys; sys.path.insert(0,sys.argv.pop(1)); "
         "from xova_scan.presence.cli import main; raise SystemExit(main(updated=True))")
@@ -24,12 +24,13 @@ def provision(vault, registry_key):
     if not os.path.lexists(pin):
         return  # Development source checkouts have no managed bootstrap.
     require(safe_location(pin, private=False).st_size <= 8192)
-    data = fields(json.loads(pin.read_bytes()), "release_key", "baseline_serial", "version")
+    data = fields(json.loads(pin.read_bytes()), "release_key", "baseline_serial", "version", "sha256")
     decode(data["release_key"], 32)
     require(data["release_key"] != registry_key and data["version"] == __version__, "Check installed release")
     with vault.transaction():
         vault.put("release_key", data["release_key"])
         vault.put("baseline_serial", integer(data["baseline_serial"], 1))
+        vault.put("baseline_hash", matching(data["sha256"], HASH))
 
 
 def configure(vault, trusted, origin=None, *, automatic=False):
@@ -55,6 +56,9 @@ def stage(vault, manifest, raw):
     if msg["rollback_from"]:
         require(msg["rollback_from"] == previous and version(msg["version"]) < version(previous),
                 "Rollback does not name this installed release")
+    elif msg["version"] == previous:
+        installed = prior["message"]["sha256"] if prior else vault.get("baseline_hash")
+        require(msg["sha256"] == installed, "Same-version rebuild refused")
     else:
         require(version(msg["version"]) > version(previous), "Downgrade or same-version rebuild refused")
     verify_wheel(msg, raw)
@@ -106,7 +110,8 @@ def fetch(vault):
     if vault.get("release") == manifest:
         launcher(vault, [])
         return msg["version"]
-    if not vault.get("release") and msg["version"] == __version__ and not msg["rollback_from"]:
+    if (not vault.get("release") and msg["version"] == __version__ and not msg["rollback_from"]
+            and msg["sha256"] == vault.get("baseline_hash") and msg["serial"] == vault.get("baseline_serial")):
         return __version__
     require(msg["serial"] > max(vault.get("release_serial", 0), vault.get("baseline_serial", 0)), "Update channel replay")
     raw = _download(origin, msg["filename"], msg["size"])

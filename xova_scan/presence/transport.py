@@ -9,6 +9,10 @@ from urllib.parse import urlsplit
 from .wire import Refusal, canonical, require
 
 
+class Declined(Refusal):
+    """Explicit negative HTTP response, separate from a local policy or signature failure."""
+
+
 class Disconnected(OSError):
     pass
 
@@ -45,7 +49,7 @@ def request(server, operation, envelope):
         if response.status != 200:
             if response.status in (408, 429, 502, 503, 504):
                 raise Disconnected("Service busy or temporarily unavailable")
-            raise Refusal(response.status, {401: "Device credential or invitation rejected",
+            raise Declined(response.status, {401: "Device credential or invitation rejected",
                   403: "Reporting is paused or access changed", 409: "Request expired or server state changed"
                   }.get(response.status, "The registry refused this request"))
         raw = response.read(131073)

@@ -102,13 +102,13 @@ class Client:
         require(claim, "No invitation waiting")
         reply = self.request(self.vault.get("origin"), "enroll", claim)
         result = self._reply(reply, digest(claim["proof"]), self.vault.get("expected"))
-        require(result["state"] == "pending" and result["seq"] == 0,
+        require(result["state"] in ("pending", "registered") and result["seq"] == 0,
                 "A new device must wait for independent review", 403)
         with self.vault.transaction():
             self.vault.put("identity", {k: result[k] for k in IDENTITY})
             self.vault.put("claim", None)
             self._save(result)
-        return result
+        return self.poll() if result["state"] == "registered" else result
 
     def _reply(self, envelope, challenge, expected):
         result = verify(self.vault.get("signer"), "reply", envelope)
@@ -116,7 +116,8 @@ class Client:
                 and abs(now() - integer(result["now"])) <= 300
                 and result["now"] >= self.vault.get("server_time", 0) - 2
                 and all(result[k] == v for k, v in expected.items()), "Registry reply does not match this request", 403)
-        require(result["state"] in ("pending", "active", "suspended", "revoked"), "Unsupported device state", 403)
+        require(result["state"] in ("pending", "active", "suspended", "revoked", "rejected")
+                or result["state"] == "registered" and self.vault.get("claim"), "Unsupported device state", 403)
         for name in ("device", "owner", "agent"):
             matching(result[name])
         integer(result["seq"])
@@ -148,6 +149,12 @@ class Client:
             self.vault.put("policy_digest", digest([msg["policy"], msg["matrix"]]))
         else:
             self.vault.put("bundle", None)
+        if result["state"] in ("revoked", "rejected"):
+            self.vault.put("private", None)
+            self.vault.put("next_private", None)
+            self.vault.put("scope", None)
+            self.vault.put("approvals", {})
+            self.vault.put("last_event", "Offboarded. Remove the local hook, work tools and service definitions.")
         self.vault.put("state", result["state"])
         self.vault.put("server_time", result["now"])
         self.vault.put("last_contact", now())
@@ -179,6 +186,7 @@ class Client:
             raise
 
     def poll(self):
+        require(self.vault.get("private"), "This device has been offboarded", 403)
         body = {"version": __version__, "policy": self.vault.get("version", 0)}
         pending = self.vault.get("next_private")
         if pending:
@@ -212,12 +220,7 @@ class Client:
     def retire(self):
         require(not self.vault.head(), "Sync pending work before offboarding", 409)
         result = self.exchange("retire", {})
-        require(result["state"] == "revoked")
-        with self.vault.transaction():
-            self.vault.put("private", None)
-            self.vault.put("next_private", None)
-            self.vault.put("approvals", {})
-            self.vault.put("scope", None)
+        require(result["state"] in ("revoked", "rejected"))
 
     def cached(self):
         bundle = self.vault.get("bundle")
@@ -247,7 +250,23 @@ class Client:
                 head = {"seq": head["seq"], "type": "loss", "policy": self.vault.get("version"), "observed": now(),
                         "payload": {"count": 1, "reason": "expired"}}
                 self.vault.replace(head)
-            self.exchange("event", head)
+            try:
+                self.exchange("event", head)
+            except transport.Declined as exc:
+                if exc.status not in (400, 409) or head["type"] == "loss":
+                    raise
+                # A signed poll distinguishes a lost acceptance from a permanent schema rejection.
+                reply = self.poll()
+                if reply["state"] != "active":
+                    break
+                if self.vault.head() == head:
+                    replacement = {"seq": head["seq"], "type": "loss", "policy": self.vault.get("version"),
+                                   "observed": now(), "payload": {"count": 1, "reason": "refused"}}
+                    with self.vault.transaction():
+                        self.vault.archive(head, "refused")
+                        self.vault.replace(replacement)
+                        self.vault.put("last_event", "A refused report was archived locally. Check client compatibility.")
+                    self.exchange("event", replacement)
             count += 1
         if self.vault.get("state") == "active" and self.vault.get("loss_count") and self.vault.room():
             with self.vault.transaction():
@@ -275,7 +294,7 @@ class Client:
         return True
 
     def cycle(self, *, force=False):
-        if self.vault.get("state") == "revoked":
+        if self.vault.get("state") in ("revoked", "rejected"):
             return False
         if self.vault.get("claim"):
             self.enroll()
@@ -311,5 +330,5 @@ class Client:
                 "staged_version": (self.vault.get("release") or {}).get("message", {}).get("version"),
                 "last_contact": self.vault.get("last_contact"), "last_scan": self.vault.get("last_scan"),
                 "error": self.vault.get("error"), "last_event": self.vault.get("last_event"),
-                "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "archived": self.vault.get("archived", 0), "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
                 "notice": PRIVACY, "storage": "private pilot file" if self.vault.pilot else "OS credential store"}

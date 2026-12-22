@@ -1,6 +1,8 @@
 # xova-scan
 
-**See every AI tool on your computer, what it can reach, and what it has been doing. One command, nothing leaves your machine.**
+**Run the local scanner to find supported AI tools and review their access.** The one-shot `xova-scan` command keeps its results on your computer.
+
+The separate [XOVA Presence client](PRESENCE.md) is an opt-in work integration. Enrollment enables reporting to your organization. Read the collection notice and review your assigned scope before enabling it.
 
 AI assistants and agents now run commands, edit files, open browsers and connect to your databases and accounts, often through MCP servers you added once and forgot about. xova-scan answers:
 
@@ -9,7 +11,7 @@ AI assistants and agents now run commands, edit files, open browsers and connect
 - **What did it actually do?** Commands run, risky commands, files changed, websites reached, tools used, in the last 30 days.
 - **What should I fix first?** The top three problems, in plain language.
 
-It works on **macOS, Windows and Linux**, needs only **Python 3.11+**, and has **no dependencies**.
+The one-shot scanner works on **macOS, Windows and Linux**, needs only **Python 3.11+**, and has **no dependencies**.
 
 ---
 
@@ -36,7 +38,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.4.1: 9 AI items on this machine, 5 problems
+xova-scan 0.5.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase
@@ -150,7 +152,7 @@ python3 -m xova_scan.cli --no-activity    # skip agent logs entirely (faster)
 
 ## What it promises (and tests)
 
-- **Nothing leaves your machine.** It never opens a network connection.
+- **The one-shot scanner works offline.** It never opens a network connection.
 - **It never runs other programs**, not even git.
 - **Secret values are never read into the report.** Only the names of the variables that hold them. Anything shaped like a key is redacted, even inside names and paths.
 - **It never says a key file is safe.** Git ignore rules are too subtle to judge reliably, so it gives you the command to check instead.
@@ -169,7 +171,7 @@ Each promise is covered by the test suite (`python3 -m unittest discover -s test
 
 ## For organizations: XOVA
 
-xova-scan shows one machine. **XOVA** is an AI governance platform in development. Today it keeps an organization's AI inventory, assesses each system against a built-in rules library (EU AI Act, NIST AI RMF and its Generative AI profile, OMB M-25-21 and M-25-22, Texas TRAIGA, Colorado's AI law, NYC Local Law 144), and records every change in an audit trail. Its determinations come from rules code, not AI. Connections to Microsoft 365, Google Workspace and cloud AI services are planned, not yet available.
+xova-scan shows one machine. **XOVA** is an AI governance platform in development. Today it keeps an organization's AI inventory, assesses each system against a built-in rules library (EU AI Act, NIST AI RMF and its Generative AI profile, OMB M-25-21 and M-25-22, Texas TRAIGA, Colorado's AI law, NYC Local Law 144), and records every change in an audit trail. Its determinations come from rules code, not AI. The separate Presence pilot includes optional directory and cloud readers. Availability depends on deployment, authorization and provider testing.
 
 Send a scan to XOVA:
 
@@ -195,7 +197,7 @@ Each AI system becomes one entry that says how many machines it was found on (co
 
 **Will it slow my computer?** It reads files once, then stops. Nothing keeps running.
 
-**Is my data shared with XOVA?** No. Nothing is sent anywhere. The export only writes files on your machine; sharing them is your choice.
+**Is my data shared with XOVA?** The one-shot scan and export only write local files. An enrolled [Presence client](PRESENCE.md) reports approved metadata to your organization.
 
 **Why does "Could not read" appear?** Some folders can't be read with your account's permissions. The scan lists them so you know they weren't checked.
 

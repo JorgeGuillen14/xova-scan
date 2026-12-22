@@ -1,6 +1,7 @@
 """Offline release signing, verification and installation in a dedicated virtual environment."""
 
 import argparse
+import importlib.metadata
 import importlib.util
 import io
 import json
@@ -110,6 +111,11 @@ def install(message, raw, *, gateway=False, desktop=False):
     require(importlib.util.find_spec("xova_scan") is None, "Use the authenticated update command for upgrades")
     for module in ("keyring", *(["mcp"] if gateway else []), *(["pystray", "PIL", "tkinter"] if desktop else [])):
         require(importlib.util.find_spec(module), "Provision managed dependencies first")
+    require(importlib.metadata.version("cryptography") == "50.0.2", "Use the pinned cryptography library")
+    if gateway:
+        require(importlib.metadata.version("mcp") == "1.30.0", "Use the pinned MCP transport")
+    if desktop:
+        require(importlib.metadata.version("pystray") == "0.19.5", "Use the reviewed desktop package")
     require(message["rollback_from"] is None, "A rollback is only valid on its named previous release")
     verify_wheel(message, raw)
     with tempfile.TemporaryDirectory(prefix="xova-install-") as folder:
@@ -171,7 +177,7 @@ def main(argv=None):
                 install(message, raw, gateway=args.gateway, desktop=args.desktop)
                 with pin.open("xb") as out:
                     out.write(canonical({"release_key": args.trusted_key, "baseline_serial": message["serial"],
-                                         "version": message["version"]}))
+                                         "version": message["version"], "sha256": message["sha256"]}))
         print(canonical(message).decode())
         return 0
     except Exception as exc:

@@ -13,7 +13,7 @@ from .wire import digest, require
 MAX_FILE = 128 * 1024
 ALLOWED_SUFFIX = frozenset({
     ".py", ".js", ".ts", ".jsx", ".tsx", ".md", ".rst", ".txt", ".css", ".html",
-    ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".rb", ".sql", ".swift", ".toml",
+    ".json", ".yaml", ".yml", ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".rb", ".sql", ".swift", ".toml",
 })
 RESERVED = {"con", "prn", "aux", "nul", *(f"{kind}{i}" for kind in ("lpt", "com") for i in range(1, 10))}
 RESTRICTED = re.compile(r"(?:^|[._ -])(?:secrets?|keys?|token|credential[s]?|passwords?|private|id_rsa|auth)(?:$|[._ -])", re.I)
@@ -171,8 +171,14 @@ class Scope:
                     else:
                         os.link(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
                 else:
+                    existing = self._inspect(directory, leaf)
                     require(digest(self._read(directory, leaf, MAX_FILE)) == prior,
                             "Work file changed. Request a new review.", 409)
+                    if directory is not None:
+                        require(existing.st_uid == os.getuid() and not (existing.st_mode & 0o7000),
+                                "Choose an ordinary work file owned by your account")
+                        os.chmod(temporary, existing.st_mode & 0o777, dir_fd=directory)
+                    require(os.path.samestat(existing, self._inspect(directory, leaf)), "Work file replaced", 409)
                     os.replace(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory)
                     temporary = None
             finally:

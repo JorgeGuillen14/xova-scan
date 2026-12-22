@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import threading
 import time
 
 from . import PRIVACY
@@ -16,7 +17,7 @@ def _when(epoch):
 
 def lines(status):
     state = {"active": "Connected", "pending": "Waiting for admission", "suspended": "Work suspended",
-             "access_refused": "Access refused", "revoked": "Offboarded", "enrolling": "Enrollment incomplete"}
+             "access_refused": "Access refused", "revoked": "Offboarded", "rejected": "Registration rejected", "enrolling": "Enrollment incomplete"}
     headline = state.get(status["state"], "Check enrollment")
     if status["state"] == "active":
         if status["error"] == "offline":
@@ -100,5 +101,15 @@ def run(directory, pilot, *, tray=False):
         icon.title = "XOVA · " + values[0]
         icon.update_menu()
 
-    pystray.Icon("XOVA Presence", image, "XOVA · " + values[0], menu).run()
+    stop = threading.Event()
+
+    def setup(icon):
+        icon.visible = True
+        while not stop.wait(30):
+            refresh(icon)
+
+    try:
+        pystray.Icon("XOVA Presence", image, "XOVA · " + values[0], menu).run(setup)
+    finally:
+        stop.set()
     return 0

@@ -25,6 +25,8 @@ def parser():
     enroll.add_argument("--repo", required=True, help="Exact owner/name on your invitation")
     enroll.add_argument("--work", required=True, type=Path, help="Dedicated local work folder")
     enroll.add_argument("--accept-scope", required=True, choices=list(NOTICE), help="Confirm the collection boundary")
+    enroll.add_argument("--replace", action="store_true",
+                        help="Replace an unanswered invitation or an offboarded enrollment. Archive undelivered reports.")
     enroll.add_argument("--token-stdin", action="store_true", help="Read a single invitation line from standard input")
     commands.add_parser("resume-enrollment", help="Retry the same signed enrollment after a lost response")
     commands.add_parser("status", help="Show last contact, policy, privacy and pending requests")
@@ -38,7 +40,9 @@ def parser():
     retire.add_argument("--confirm", action="store_true", required=True)
     commands.add_parser("trial", help="Test one real read and one blocked delete on a disposable file")
     commands.add_parser("hook", help="Claude Code PreToolUse input on standard input")
-    commands.add_parser("integration-settings", help="Print the local MCP and hook configuration for explicit review")
+    settings = commands.add_parser("integration-settings", help="Print local work tool settings for explicit review")
+    settings.add_argument("--include-guard", action="store_true",
+                          help="Include a blocking Claude Code hook. Requires a current Govern or Autopilot policy.")
     files = commands.add_parser("service-files", help="Generate new service files without installing them")
     files.add_argument("--output", type=Path, required=True, help="New output folder outside the repository")
     files.add_argument("--system", choices=("Darwin", "Windows", "Linux"), default=platform.system())
@@ -76,9 +80,13 @@ def _enroll(args, directory):
         token = getpass.getpass("One-time invitation: ")
     _, registry_key = invitation(args.origin, token, args.repo, args.accept_scope)
     root_info(args.work, directory.resolve())
-    with Vault(directory, pilot=args.pilot_file_key, create=True) as vault, vault.exclusive():
+    with Vault(directory, pilot=args.pilot_file_key, create=not args.replace) as vault, vault.exclusive():
         client = Client(vault)
-        updates.provision(vault, registry_key)
+        if args.replace:
+            require(vault.get("release_key") != registry_key, "Use separate registry and release trust keys")
+            vault.replace_enrollment()
+        else:
+            updates.provision(vault, registry_key)
         client.prepare(args.origin, token, args.work, args.repo, args.accept_scope)
         client.enroll()
         return _result(client.status())
@@ -96,7 +104,7 @@ def _service(vault, argv):
     while not stop.is_set():
         try:
             with vault.exclusive():
-                if vault.get("state") == "revoked":
+                if vault.get("state") in ("revoked", "rejected"):
                     return 0
                 connected = client.cycle()
                 failures = 0 if connected else failures + 1
@@ -167,13 +175,15 @@ def _execute(args, argv, updated):
     command = args.command
     directory = (args.state or state_directory()).expanduser().absolute()
     pilot = args.pilot_file_key
-    if command == "enroll":
+    if command == "enroll" and not args.replace:
         return _enroll(args, directory)
     if not updated and command not in ("channel", "update"):
         with Vault(directory, pilot=pilot) as vault:
             launch = updates.launcher(vault, argv)
         if launch:
             return updates.launch(launch)
+    if command == "enroll":
+        return _enroll(args, directory)
     if command == "hook":
         from .hook import run
         return run(directory, pilot, sys.stdin.buffer)
@@ -209,7 +219,11 @@ def _execute(args, argv, updated):
                 return _result(result, 0 if result["result"] == "passed" else 1)
             elif command == "integration-settings":
                 client.scope.check()
-                return _result(services.integration_settings(directory, pilot=pilot))
+                if args.include_guard:
+                    client.poll()
+                    require(client.cached()["policy"]["mode"] != "observe",
+                            "Admit the device and publish an enforcement policy before installing a guard")
+                return _result(services.integration_settings(directory, pilot=pilot, guard=args.include_guard))
             elif command == "service-files":
                 return _definition(args, client)
             elif command == "tool":

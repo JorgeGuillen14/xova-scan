@@ -33,14 +33,17 @@ def evaluate(vault, raw):
     with vault.exclusive():
         scope = client.scope
         cwd = Path(data["cwd"])
-        require(cwd.is_absolute() and cwd.resolve(strict=True) == scope.directory,
+        require(cwd.is_absolute() and cwd.resolve(strict=True).is_relative_to(scope.directory),
                 "Open the approved work folder first")
         tool = data["tool_name"]
+        if tool in ("mcp__xova__xova_read_file", "mcp__xova__xova_edit_file", "mcp__xova__xova_create_file"):
+            return {}  # These calls use their own named execution point.
         values = data["tool_input"]
         action = MAPPING.get(tool, "unknown")
         name = ""
         if action in ("read", "create", "edit"):
-            name = scope.relative(values.get("file_path"))
+            path = values.get("file_path")
+            name = scope.relative(str(cwd / path)) if type(path) is str else ""
             if action == "create" and name:
                 try:
                     scope.metadata(name)

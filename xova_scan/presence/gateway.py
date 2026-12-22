@@ -13,6 +13,7 @@ from .wire import Refusal, canonical, digest, require
 POINT = "xova-file-tools"
 HOOK = "claude-code-hook"
 MESSAGES = {
+    "missing": "Check that the file and its parent folder exist in the approved work folder.",
     "outside": "Only the approved work folder is in scope.",
     "restricted": "This path is outside the approved file types.",
     "online_required": "Reconnect to the registry before this action.",
@@ -57,7 +58,7 @@ class Gateway:
     def _prepare(self, action, name, text, version, online, extra, resume):
         zone = classify(name)
         target = "work-file-" + _hash(self.vault, ["target", name])[:16] if zone == "work" else "withheld"
-        previous = None
+        previous, missing = None, False
         if (zone == "work" and action in ("read", "edit", "create", "delete")
                 and self.vault.get("state") == "active"):
             try:
@@ -77,6 +78,8 @@ class Gateway:
                     previous = digest(scope.read(name))
                 else:
                     scope.metadata(name)
+            except FileNotFoundError:
+                zone, missing = "restricted", True
             except (OSError, ValueError):
                 zone = "restricted"
         if action in ("edit", "create") and self.point == POINT:
@@ -91,9 +94,9 @@ class Gateway:
                                          name, zone, previous, text, extra])
         data = {"point": self.point, "action": action, "sensitivity": zone, "request_hash": fingerprint,
                 "tool": self.tool, "online": online, "request": None, "target": target, "session": session}
-        return data, previous
+        return data, previous, missing
 
-    def _approval(self, data, version, resume):
+    def _approval(self, data, version, resume, name):
         current = now()
         pending = {k: r for k, r in self.vault.get("approvals", {}).items()
                    if r["expires"] > current and r["version"] == version}
@@ -106,7 +109,8 @@ class Gateway:
         request.update(request=identifier, version=version)
         if not prior:
             require(len(pending) < 20, "Review existing requests before submitting more", 429)
-            pending[hash_id] = {**request, "expires": current + 900, "session": data["session"]}
+            pending[hash_id] = {**request, "expires": current + 900, "session": data["session"],
+                                "local_path": name}  # Encrypted locally. Excluded from the server request.
             self.vault.put("approvals", pending)
         reply = self.client.exchange("request", request)
         require(reply.get("request") == identifier and reply["state"] == "active")
@@ -152,7 +156,7 @@ class Gateway:
             self.vault.put("loss_count", self.vault.get("loss_count", 0) + 1)
             self.vault.put("last_event", "Blocked because the evidence queue is full. Reconnect.")
             return {"status": "blocked", "reason": "queue_full", "message": self.vault.get("last_event")}
-        data, previous = self._prepare(action, name, text, version, online, extra, resume)
+        data, previous, missing = self._prepare(action, name, text, version, online, extra, resume)
         if failure or self.vault.get("state") != "active":
             return self._deny(data, failure or "suspended")
         try:
@@ -162,7 +166,7 @@ class Gateway:
         matrix = bundle["matrix"]["online" if online else "offline"]
         data.update(matrix[data["sensitivity"]][action])
         if data["decision"] == "deny":
-            return self._deny(data, data["reason"])
+            return self._deny(data, "missing" if missing else data["reason"])
         if self.point == POINT:
             if data["sensitivity"] != "work" or action not in ("read", "create", "edit"):
                 return self._deny(data, "unsafe_path")
@@ -170,7 +174,7 @@ class Gateway:
                 return self._deny(data, "pilot_boundary")
         if data["decision"] == "approval":
             try:
-                result = self._approval(data, version, resume)
+                result = self._approval(data, version, resume, name)
             except (OSError, ValueError, KeyError):
                 return self._deny(data, "unavailable")
             if result:

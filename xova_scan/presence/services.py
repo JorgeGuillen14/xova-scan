@@ -2,8 +2,6 @@
 
 import os
 import plistlib
-import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -29,11 +27,13 @@ def service_command(state, *, pilot=False, tray=False):
 
 def definition(system, state, *, pilot=False, tray=False):
     command = service_command(state, pilot=pilot, tray=tray)
+    if system == "Windows" and os.name == "nt" and Path(command[0]).with_name("pythonw.exe").is_file():
+        command[0] = str(Path(command[0]).with_name("pythonw.exe"))
     title = "org.xova.presence" + (".status" if tray else "")
     if system == "Darwin":
         return title + ".plist", plistlib.dumps({
             "Label": title, "ProgramArguments": command, "RunAtLoad": True,
-            "KeepAlive": not tray, "ProcessType": "Interactive" if tray else "Background",
+            "KeepAlive": {"SuccessfulExit": False} if not tray else False, "ProcessType": "Interactive" if tray else "Background",
             "ThrottleInterval": 30, "Umask": 0o077,
             "EnvironmentVariables": {"PATH": f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
         })
@@ -64,14 +64,16 @@ def definition(system, state, *, pilot=False, tray=False):
     return title + ".service", text.encode()
 
 
-def integration_settings(state, *, pilot=False):
+def integration_settings(state, *, pilot=False, guard=False):
     common = service_command(state, pilot=pilot)[:-1]
-    hook = [*common, "hook"]
-    require(os.name != "nt" or not any(re.search(r"[%!&|<>^]", s) for s in hook), "Unsafe Windows installation path")
-    command = subprocess.list2cmdline(hook) if os.name == "nt" else shlex.join(hook)
-    # Limit the hook to Claude native tools. XOVA's own stdio server enforces its policy independently.
-    return {"claude_project_settings": {"hooks": {"PreToolUse": [{
-        "matcher": "^(Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|WebFetch|WebSearch)$",
-        "hooks": [{"type": "command", "command": command, "timeout": 30}]
-    }]}}, "mcp_project_config": {"mcpServers": {"xova": {"command": common[0],
-        "args": ["-I", "-m", "xova_scan.presence.mcp", *common[4:]]}}}}
+    # Claude Code's direct executable form does not involve a shell on any supported OS.
+    settings = {"mcp_local": {"command": common[0], "args": ["-I", "-m", "xova_scan.presence.mcp", *common[4:]]},
+                "notice": "Use local settings only. Do not commit personal installation paths."}
+    if guard:
+        hook = {"type": "command", "command": common[0], "args": [*common[1:], "hook"],
+                "onFailure": "block", "timeout": 20}
+        settings["claude_settings_local"] = {"hooks": {"PreToolUse": [{
+            "matcher": "^(Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Task|Agent|WebFetch|WebSearch|mcp__.*)$",
+            "hooks": [hook]
+        }]}}
+    return settings
