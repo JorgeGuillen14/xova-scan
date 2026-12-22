@@ -36,6 +36,17 @@ def parser():
     commands.add_parser("window", help="Open a local, read-only work status window")
     sync = commands.add_parser("sync", help="Refresh, send queued events and check approved configuration changes")
     sync.add_argument("--scan", action="store_true", help="Also run today's scoped discovery now")
+    for action, description in (
+        ("copy-archive", "Make and verify a new sealed copy of locally archived metadata"),
+        ("verify-archive", "Check a sealed copy using this installation's original key"),
+        ("release-archive", "Release only archived rows in an unchanged, verified local copy"),
+    ):
+        archive = commands.add_parser(action, help=description)
+        archive.add_argument("--file", type=Path, required=True)
+        if action != "copy-archive":
+            archive.add_argument("--sha256", required=True)
+        if action == "release-archive":
+            archive.add_argument("--confirm", action="store_true", required=True)
     commands.add_parser("rotate", help="Replace this device key and confirm it with the registry")
     retire = commands.add_parser("retire", help="Revoke this enrollment and forget the local signing key")
     retire.add_argument("--confirm", action="store_true", required=True)
@@ -220,6 +231,11 @@ def _execute(args, argv, updated):
         if command == "update" and not args.manifest and not args.wheel:
             return _result({"verified": updates.fetch(vault), "effective": "next launch"})
         with vault.exclusive():
+            if command in ("copy-archive", "verify-archive", "release-archive"):
+                from . import archive
+                if command == "copy-archive":
+                    return _result(archive.copy(vault, args.file))
+                return _result(archive.verify(vault, args.file, args.sha256, release=command == "release-archive"))
             if command == "resume-enrollment":
                 client.enroll()
             elif command == "sync":

@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from . import NOTICE, PRIVACY, __version__, transport
 from .discover import changes, discover
 from .scope import Scope, root_info
-from .vault import now
+from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, now
 from .wire import (HASH, Refusal, b64, decode, digest, fields, integer, label, matching, public, require, signed, verify)
 
 MAX_AGE = 7 * 86400
@@ -341,6 +341,7 @@ class Client:
 
     def status(self):
         info = self.vault.get("identity", {})
+        archived, size = self.vault.archive_usage()
         bundle = self.vault.get("bundle")
         policy = None
         if bundle:
@@ -361,5 +362,7 @@ class Client:
                 "staged_version": (self.vault.get("release") or {}).get("message", {}).get("version"),
                 "last_contact": self.vault.get("last_contact"), "last_scan": self.vault.get("last_scan"),
                 "error": self.vault.get("error"), "last_event": self.vault.get("last_event"),
-                "archived": self.vault.get("archived", 0), "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "archived": archived, "archived_bytes": size,
+                "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,
+                "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
                 "notice": PRIVACY, "storage": "private pilot file" if self.vault.pilot else "OS credential store"}

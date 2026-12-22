@@ -30,7 +30,8 @@ def lines(status):
     return [headline, status["repo"] or "No repository", policy,
             f"Last contact  {_when(status['last_contact'])}",
             f"Queued reports  {status['queued']}    Requests  {len(status['requests'])}",
-            status.get("last_event") or "No recent activity",
+            ("Archive capacity reached. Contact IT." if status.get("archive_needs_attention")
+             else status.get("last_event") or "No recent activity"),
             status.get("update_error") or status.get("privacy") or "No collection authorized"]
 
 

@@ -115,3 +115,17 @@ For manual updates use `xova-presence update --manifest /approved/release.json -
 On first enrollment, patched SQLite engines use a local write-ahead log. The agent keeps full synchronous commits for the start of a work operation and its outcome. Older engines create a rollback journal instead. XOVA uses the upstream version threshold of 3.51.3 or later, allows the 3.44.6 and 3.50.7 fixes, and excludes the withdrawn 3.52.0 release. See [SQLite's checkpoint fix](https://sqlite.org/wal.html#the_wal_reset_bug) and [withdrawal notice](https://sqlite.org/releaselog/3_52_0.html).
 
 Check the Python runtime installed for this user with `"$PY" -I -c 'import sqlite3; print(sqlite3.sqlite_version)'`. An older runtime refuses an existing write-ahead log. Restore the supported interpreter for this installation. Do not remove or move database sidecars, and never run a device vault from a shared or synchronized folder.
+
+## If archived reports need attention
+
+The separate local archive accepts at most 1,024 records or 16 MiB of encrypted metadata. An incompatible report or a change of enrollment that needs more space stops without advancing the delivery cursor. The employee can see the archived count and bytes with `xova-presence status`. Contact IT to resolve the incompatibility. Normal event age limits still apply to the queue.
+
+IT can retain a sealed copy in a new file inside a private, access-controlled directory outside both the installation and the repository. Use the same installation and OS credential store to check it. This is a local record of metadata that could not be delivered. The file contains no wrapping key, no live queue and no registry acknowledgement.
+
+```sh
+xova-presence copy-archive --file "$PRIVATE_DIR/reviewed.xova"
+# Retain the displayed sha256 in a protected IT record, then verify the retained copy.
+xova-presence verify-archive --file "$PRIVATE_DIR/reviewed.xova" --sha256 "$ARCHIVE_SHA256"
+```
+
+Copy and verification leave the originals in place. Only after IT confirms the retention decision and checks recovery of the exact copy, run `xova-presence release-archive --confirm --file "$PRIVATE_DIR/reviewed.xova" --sha256 "$ARCHIVE_SHA256"` to free that batch. This operation rechecks the ciphertext, account key, contents and current local archive before removing matching archived rows in one transaction. It never removes active queued reports. A previously larger archive may require another batch with a fresh filename. Keep the original OS wrapping key and private state available for as long as the retained copy is needed. Never copy a pilot file key into production.
