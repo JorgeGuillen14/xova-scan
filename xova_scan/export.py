@@ -27,13 +27,12 @@ def to_xova(report: dict, *, team: str, added_on: str, machine: str) -> list:
     for f in report.get("found", []):
         if f["kind"] in SYSTEM_KINDS:
             grouped.setdefault((f["kind"], f["name"]), []).append(f["where"])
-            if f.get("package"):
-                packages.setdefault((f["kind"], f["name"]), set()).add(f["package"])
+            packages.setdefault((f["kind"], f["name"]), set()).add(f.get("package") or "")
     entries = []
     for (kind, name), wheres in sorted(grouped.items()):
         label = SYSTEM_KINDS[kind]
         where = f"{len(wheres)} projects" if len(wheres) > 1 else wheres[0]
-        pkgs = sorted(packages.get((kind, name), ()))
+        pkgs = sorted(packages[(kind, name)]) if "" not in packages[(kind, name)] else []
         tail = f" Package: {pkgs[0]}." if len(pkgs) == 1 else ""  # one label, two packages: no single identity
         if name in reach_of:
             tail += f" Can reach: {reach_of[name]}."
@@ -50,6 +49,7 @@ def to_xova(report: dict, *, team: str, added_on: str, machine: str) -> list:
             "entry_id": f"scan-{machine_id}-{_slug(kind)}-{_slug(name)}-{hashlib.sha256(key.encode()).hexdigest()[:8]}",
             "source_object_id": f"{machine_id}:{key}",
             "tool_name": name,
+            **({"package_identity": pkgs[0]} if kind == "mcp_server" and len(pkgs) == 1 else {}),
             "owning_team": team.strip(),
             "added_on": added_on,
             "discovery_note": note,
