@@ -393,14 +393,18 @@ class Client:
             return False
         scope = self.scope
         fingerprint = changes(scope)
-        if not force and (fingerprint == self.vault.get("scan_files")
-                          and now() - self.vault.get("last_scan", 0) < 86400):
+        elapsed = now() - self.vault.get("last_scan", 0)
+        interval = 900 if self.vault.get("scan_partial") else 86400
+        if not force and fingerprint == self.vault.get("scan_files") and 0 <= elapsed < interval:
             return False
         report = discover(scope, ownership)
+        if changes(scope) != fingerprint:
+            report["partial"] = True
         with self.vault.transaction():
             self.event("discovery", report)
             self.vault.put("last_scan", now())
             self.vault.put("scan_files", fingerprint)
+            self.vault.put("scan_partial", report["partial"])
             self.vault.put("scan_count", len(report["items"]))
             self.vault.put("last_event", "Partial work scan" if report["partial"] else "Work scan complete")
         return True
@@ -450,6 +454,7 @@ class Client:
                 "update_error": self.vault.get("update_error"),
                 "staged_version": (self.vault.get("release") or {}).get("message", {}).get("version"),
                 "last_contact": self.vault.get("last_contact"), "last_scan": self.vault.get("last_scan"),
+                "scan_partial": self.vault.get("scan_partial"),
                 "error": self.vault.get("error"), "last_event": self.vault.get("last_event"),
                 "archived": archived, "archived_bytes": size,
                 "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,

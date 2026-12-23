@@ -2,8 +2,10 @@
 
 from .. import __version__
 
+GUARD_MATCHER = "^(Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Task|Agent|WebFetch|WebSearch|mcp__.*)$"
+
 CONFIG = ("Reports approved work configuration names, supported libraries, model family, MCP counts, "
-          "whether credentials appear configured, and signals for XOVA hooks and permission bypass settings.")
+          "whether credentials appear configured, and signals for XOVA hooks and requests to bypass permissions or disable hooks.")
 NOTICE = {
     "managed": "Also reports known AI apps and command-line tools on this computer, including personal installs. " + CONFIG,
     "byod": "Scans only the selected work folder. No host inventory. " + CONFIG,

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import GUARD_MATCHER
 from .wire import require
 
 
@@ -85,7 +86,7 @@ def integration_settings(state, *, pilot=False, guard=False):
         hook = {"type": "command", "command": common[0], "args": [*common[1:], "hook"],
                 "onFailure": "block", "timeout": 20}
         settings["claude_settings_local"] = {"hooks": {"PreToolUse": [{
-            "matcher": "^(Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Task|Agent|WebFetch|WebSearch|mcp__.*)$",
+            "matcher": GUARD_MATCHER,
             "hooks": [hook]
         }]}}
     return settings

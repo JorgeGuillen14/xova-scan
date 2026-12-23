@@ -70,7 +70,7 @@ class DiscoveryTests(PresenceCase):
             report.add("ai_app", "private-other-name", "/personal/path")
 
         with patch.object(discover, "_scan_apps", side_effect=inventory), \
-                patch.object(discover.shutil, "which", side_effect=lambda name, path: name == "codex"):
+                patch.object(discover.shutil, "which", side_effect=lambda name, path: Path(name).name == "codex"):
             data = discover.discover(self.client.scope, "managed")
         assert data["items"] == [{"kind": "ai_app", "name": "Claude", "package": ""},
                                  {"kind": "ai_cli", "name": "codex", "package": ""}]

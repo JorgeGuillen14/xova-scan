@@ -14,6 +14,10 @@ Use one named account, one dedicated work directory and a private state director
 
 Work discovery checks `package.json`, `pyproject.toml`, `requirements.txt`, `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.cursor/mcp.json` and `.vscode/mcp.json`. Supported names, library or MCP package identity, model family, configuration flags and counts may be reported. A credential flag is a reason to check storage locally. It does not disclose the value or prove misuse. Unsupported tools and locations can be missed. An observed configuration does not establish use.
 
+An invalid or changing configuration, an unreadable application location or an indirect requirements file produces a partial result. The client retries unchanged partial scans after 15 minutes. It never follows a manifest into another directory. The unpinned count covers recognized package runners without an unambiguous exact version. It does not identify the bytes actually installed.
+
+A reported bypass request means a scoped settings file requested bypass permissions or disabled hooks. A reported hook means the file contained the expected blocking hook pattern. Neither field establishes what ran. Claude Code can ignore the permission request or protect a managed hook through [settings precedence](https://code.claude.com/docs/en/settings) and [managed hook controls](https://code.claude.com/docs/en/hooks). Review the active configuration with IT before acting on a signal. Before an agent update, simulate and review any automatic suspension rule against both kinds of requests.
+
 The registry receives the employee assignment, agent and device identifiers, OS family, client version, repository label, timestamps, policy results, pseudonymous session and work-file references. The endpoint does not submit source text, prompts, file paths, credential values or browsing history to the registry. File tools return requested text to the calling AI client. Only connect a client approved for this work. The work folder may contain sensitive information even with the filename restrictions.
 
 ## Install a signed release

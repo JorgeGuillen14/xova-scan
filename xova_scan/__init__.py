@@ -97,17 +97,20 @@ def _unpinned(program: str, args) -> bool:
     """A runner (npx, uvx, ...) that fetches a package without an exact version gets new code on every launch."""
     if program not in RUNNERS or not isinstance(args, list):
         return False
-    pkgs = [a for a in args if isinstance(a, str) and not a.startswith("-")]
-    if not pkgs:
-        return False
-    pkg = pkgs[0]
-    if program in ("uvx", "pipx"):
-        return "==" not in pkg and not re.search(r"@\d", pkg)
-    body = pkg[1:] if pkg.startswith("@") else pkg
-    if "@" not in body:
-        return True
-    version = body.rsplit("@", 1)[1]
-    return version in ("latest", "next", "") or not re.match(r"\d", version)
+    # A leading digit alone may be a version range. Only recognize an
+    # unambiguous literal, including the runner's own no-value options.
+    words = args[1:] if program == "pipx" and args[:1] == ["run"] else args
+    for spec in words:
+        if not isinstance(spec, str):
+            return True
+        if spec in NO_VALUE_FLAGS[program] or spec == "--":
+            continue
+        if program in ("uvx", "pipx"):
+            return not (PYPI_SPEC.fullmatch(spec) and re.search(
+                r"(?:==|@)[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|\.post|\.dev)[0-9]+)?$", spec))
+        return not (NPM_SPEC.fullmatch(spec) and re.search(
+            r"@[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$", spec))
+    return False
 
 
 # A whole package spec, name plus an optional version/tag/range. No ':' '/' '@' or space after the name, so
@@ -219,19 +222,31 @@ def _home_mcp_sources(home: Path, system: str = "Darwin"):
     ]
 
 
-def _servers(data):
-    """Yield (name, config) from every place a client keeps MCP servers."""
+def _servers(data, *, incomplete=None):
+    """Yield supported MCP declarations. Signal ignored malformed blocks to managed discovery."""
     if not isinstance(data, dict):
+        if incomplete:
+            incomplete()
         return
     for key in ("mcpServers", "servers", "context_servers", "mcp_servers"):
-        block = data.get(key)
-        if isinstance(block, dict):
-            yield from ((n, c) for n, c in block.items() if isinstance(c, dict))
-    if isinstance(data.get("mcp"), dict):
-        yield from _servers(data["mcp"])
-    if isinstance(data.get("projects"), dict):
-        for proj in data["projects"].values():
-            yield from _servers(proj)
+        block = data.get(key, {})
+        if not isinstance(block, dict):
+            if incomplete:
+                incomplete()
+            continue
+        for name, entry in block.items():
+            if isinstance(entry, dict):
+                yield name, entry
+            elif incomplete:
+                incomplete()
+    if "mcp" in data:
+        yield from _servers(data["mcp"], incomplete=incomplete)
+    projects = data.get("projects", {})
+    if isinstance(projects, dict):
+        for proj in projects.values():
+            yield from _servers(proj, incomplete=incomplete)
+    elif incomplete:
+        incomplete()
 
 
 SHORT_RANDOM = re.compile(r"^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{12,}$")
@@ -393,36 +408,40 @@ AI_CLIS = ["claude", "codex", "gemini", "ollama", "aider", "llm", "lms", "goose"
 CLOUD = [("AWS", (".aws",)), ("Azure", (".azure",)), ("Google Cloud", (".config/gcloud", "AppData/Roaming/gcloud"))]
 
 
+def _app_entries(folder, report, *, directories=False):
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not directories or entry.is_dir():
+                    yield Path(entry.path)
+    except FileNotFoundError:
+        return  # Most platforms lack one or more of the supported install locations.
+    except OSError:
+        if hasattr(report, "incomplete"):
+            report.incomplete()
+
+
 def _scan_apps(apps_dir: Path, rep, home: Path, system: str):
     if system == "Darwin":
         for d in (apps_dir, home / "Applications"):
-            if d.is_dir():
-                present = {p.stem for p in d.glob("*.app")}
-                for app in AI_APPS:
-                    if app in present:
-                        rep.add("ai_app", app, str(d / f"{app}.app"))
+            present = {p.stem for p in _app_entries(d, rep) if p.suffix == ".app"}
+            for app in AI_APPS:
+                if app in present:
+                    rep.add("ai_app", app, str(d / f"{app}.app"))
         return
     if system == "Windows":
         local = home / "AppData/Local"
         places = [local / "Programs", local, Path(os.environ.get("ProgramFiles", "C:/Program Files"))]
         for d in places:
-            try:
-                entries = [e for e in d.iterdir() if e.is_dir()]
-            except OSError:
-                continue
-            for e in entries:
+            for e in _app_entries(d, rep, directories=True):
                 app = WINDOWS_APP_DIRS.get(e.name.lower())
                 if app:
                     rep.add("ai_app", app, str(e))
         return
     for d in (home / ".local/share/applications", Path("/usr/share/applications"),
               Path("/var/lib/flatpak/exports/share/applications"), Path("/var/lib/snapd/desktop/applications")):
-        try:
-            entries = list(d.glob("*.desktop"))
-        except OSError:
-            continue
-        for e in entries:
-            app = LINUX_DESKTOP.get(e.stem.lower())
+        for e in _app_entries(d, rep):
+            app = LINUX_DESKTOP.get(e.stem.lower()) if e.suffix == ".desktop" else None
             if app:
                 rep.add("ai_app", app, str(e))
 
@@ -452,36 +471,68 @@ def _deps_from(path: Path):
     return _dependencies(path, _read(path))
 
 
-def _dependencies(path: Path, text: str):
+def _dependencies(path: Path, text: str, *, load_json=json.loads, incomplete=None):
+    def table(data, name):
+        block = data.get(name, {})
+        if isinstance(block, dict):
+            return block
+        if incomplete:
+            incomplete()
+        return {}
+
+    def requirements(values):
+        if not isinstance(values, list):
+            if incomplete:
+                incomplete()
+            return []
+        result = []
+        for val in values:
+            if isinstance(val, str) and val.strip():
+                result.append(_strip_req(val))
+            elif incomplete:
+                incomplete()
+        return result
+
     if path.name == "package.json":
-        data = json.loads(text)
+        data = load_json(text)
         if not isinstance(data, dict):
             raise ValueError("package.json is not an object")
         deps = []
         for k in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-            if isinstance(data.get(k), dict):
-                deps += list(data[k])
+            block = table(data, k)
+            if incomplete and any(not isinstance(v, str) for v in block.values()):
+                incomplete()
+            deps += list(block)
         return deps
     if path.name == "pyproject.toml":
         data = tomllib.loads(text)
-        project = data.get("project") if isinstance(data.get("project"), dict) else {}
-        reqs = list(project.get("dependencies") or []) if isinstance(project.get("dependencies"), list) else []
-        optional = project.get("optional-dependencies")
-        if isinstance(optional, dict):
-            for group in optional.values():
-                if isinstance(group, list):
-                    reqs += group
-        poetry = data.get("tool", {}).get("poetry", {}) if isinstance(data.get("tool"), dict) else {}
-        if isinstance(poetry, dict) and isinstance(poetry.get("dependencies"), dict):
-            reqs += list(poetry["dependencies"])
+        project = table(data, "project")
         if not isinstance(data.get("project", {}), dict):
             raise ValueError("pyproject [project] is not a table")
-        return [_strip_req(r) for r in reqs if isinstance(r, str)]
+        reqs = requirements(project.get("dependencies", []))
+        for group in table(project, "optional-dependencies").values():
+            reqs += requirements(group)
+        poetry = table(table(data, "tool"), "poetry")
+        reqs.extend(table(poetry, "dependencies"))
+        for group in table(poetry, "group").values():
+            if isinstance(group, dict):
+                reqs.extend(table(group, "dependencies"))
+            elif incomplete:
+                incomplete()
+        for group in table(data, "dependency-groups").values():
+            reqs += requirements(group)
+        return reqs
     out = []
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
-        if line and not line.startswith("-"):
-            out.append(_strip_req(line))
+        if not line:
+            continue
+        # Do not follow references to other manifests, VCS or local paths.
+        if line.startswith("-") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", _strip_req(line)):
+            if incomplete:
+                incomplete()
+            continue
+        out.append(_strip_req(line))
     return out
 
 
