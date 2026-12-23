@@ -32,14 +32,7 @@ def build(directory: Path | None = None, *, pilot: bool = False) -> FastMCP:
             with Vault(directory, pilot=pilot) as vault, vault.exclusive():
                 client = Client(vault)
                 result = Gateway(client, tool="xova-mcp", session=session).dispatch(action, path, text)
-                # An offline result is still a real outcome. The service will deliver it later.
-                if vault.get("error") is None:
-                    try:
-                        client.flush_current(maximum=8)
-                    except Exception:
-                        pass
-                result["delivery"] = "pending" if vault.head() else ("accepted" if result.get("event") else "unconfirmed")
-                return result
+                return client.deliver_result(result)
         except Exception:
             return {"status": "unconfirmed", "message": "Check XOVA Presence and the work file before retrying."}
 

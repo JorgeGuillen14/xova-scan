@@ -7,7 +7,7 @@ import secrets
 from .client import ACTIONS
 from .scope import MAX_FILE, classify
 from .transport import Disconnected
-from .vault import now
+from .vault import QueueFault, now
 from .wire import Refusal, canonical, digest, require
 
 POINT = "xova-file-tools"
@@ -40,6 +40,7 @@ def _intent(client, session, version, point, tool, action, name, zone, previous,
 def verify_change(client, request, name, text):
     """Compare independently reviewed bytes locally. Cannot approve, redeem or perform work."""
     client.poll()
+    client.vault.check_queue()
     bundle = client.cached()
     stored = next((r for r in client.vault.get("approvals", {}).values() if r["request"] == request), None)
     require(stored and stored["point"] == POINT and stored.get("tool") in ("xova-mcp", "xova-cli")
@@ -178,6 +179,10 @@ class Gateway:
         except Exception:
             failure = "unavailable"
         version = self.vault.get("version", 0)
+        try:
+            self.vault.check_queue()
+        except QueueFault as exc:
+            return {"status": "blocked", "reason": "queue_inconsistent", "message": str(exc)}
         if not self.vault.room(2):
             self.vault.put("loss_count", self.vault.get("loss_count", 0) + 1)
             self.vault.put("last_event", "Blocked because the evidence queue is full. Reconnect.")

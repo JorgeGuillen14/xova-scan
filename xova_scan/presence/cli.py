@@ -187,12 +187,7 @@ def _definition(args, client):
 def _tool(args, client, content):
     from .gateway import Gateway
     result = Gateway(client).dispatch(args.action, args.path, content, resume=args.request)
-    if not client.vault.get("error"):
-        try:
-            client.flush_current(maximum=8)
-        except Exception:
-            pass
-    result["delivery"] = "pending" if client.vault.head() else ("accepted" if result.get("event") else "unconfirmed")
+    client.deliver_result(result)
     return _result(result, {"executed": 0, "blocked": 3, "pending": 4}.get(result.get("status"), 1))
 
 

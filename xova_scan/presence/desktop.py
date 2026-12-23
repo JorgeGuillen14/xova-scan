@@ -30,9 +30,16 @@ def lines(status):
     assignment = status["repo"] or "No repository"
     if status.get("repository_check") == "github_origin":
         assignment += " · Local GitHub origin check"
+    queue = f"Queued reports  {status['queued']}    Requests  {len(status['requests'])}"
+    if status.get("queue_needs_attention"):
+        queue = "Delivery cannot be verified. Contact IT."
+        if status["state"] == "active":
+            headline = "Work paused"
+    elif status.get("unreported_losses"):
+        queue += f"    Gaps awaiting sync  {status['unreported_losses']}"
     return [headline, assignment, policy,
             f"Last contact  {_when(status['last_contact'])}",
-            f"Queued reports  {status['queued']}    Requests  {len(status['requests'])}",
+            queue,
             ("Archive capacity reached. Contact IT." if status.get("archive_needs_attention")
              else status.get("last_event") or "No recent activity"),
             status.get("update_error") or status.get("privacy") or "No collection authorized"]

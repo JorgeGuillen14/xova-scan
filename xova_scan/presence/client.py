@@ -3,12 +3,13 @@
 import platform
 import secrets
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import GITHUB_NOTICE, NOTICE, PRIVACY, __version__, transport
 from .discover import changes, discover
 from .scope import Scope, root_info
-from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, now
+from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, QueueFault, now
 from .wire import (HASH, Refusal, b64, decode, digest, fields, integer, label, matching, public, require, signed, verify)
 
 MAX_AGE = 7 * 86400
@@ -163,8 +164,8 @@ class Client:
                 require(fingerprint == self.vault.get("policy_digest"), "Policy changed without a new version", 403)
         return result
 
-    def _save(self, result):
-        confirmed = self.vault.get("confirmed", 0)
+    def _confirm(self, result):
+        confirmed = integer(self.vault.get("confirmed", 0))
         require(result["seq"] in (confirmed, confirmed + 1), "Registry sequence changed. Stop and reconcile.", 409)
         if result["seq"] == confirmed + 1:
             head = self.vault.head()
@@ -173,6 +174,16 @@ class Client:
             self.vault.accepted(head)
         else:
             require(result["last_hash"] == self.vault.get("confirmed_hash"), "Registry event digest changed", 409)
+
+    def _save(self, result):
+        try:
+            self._confirm(result)
+        except (ValueError, InvalidTag):
+            # A signed terminal response revokes work even when the local
+            # evidence cursor no longer agrees. Leave the queue untouched.
+            if result["state"] not in ("revoked", "rejected"):
+                raise
+            self.vault.put("delivery_conflict", True)
         if result["state"] == "active":
             msg = result["bundle"]["message"]
             self.vault.put_current("version", msg["version"])
@@ -234,6 +245,12 @@ class Client:
     def poll(self):
         require(self.vault.get("private"), "This device has been offboarded", 403)
         body = {"version": __version__, "policy": self.vault.get("version", 0)}
+        try:
+            self.vault.check_queue()
+        except QueueFault:
+            # Keep receiving revocation and suspension. Withdraw acknowledgement
+            # of enforcement until the device can account for its own reports.
+            body["policy"] = 0
         if self.identity.get("repository_check") == "github_origin":
             # A transient mismatch observed offline must reach the organization
             # even when the local configuration changes back before reconnect.
@@ -259,7 +276,8 @@ class Client:
 
     def rotate(self):
         self.poll()
-        require(self.vault.get("state") == "active" and not self.vault.head(), "Sync before rotating", 409)
+        require(self.vault.get("state") == "active" and not self.vault.check_queue()
+                and not self.vault.get("loss_count"), "Sync before rotating", 409)
         current, next_key = _private(self.vault), Ed25519PrivateKey.generate()
         self.vault.put("next_private", b64(next_key.private_bytes_raw()))
         proof = signed(next_key, "rotate", {"org": self.identity["org"], "device": self.identity["device"],
@@ -273,7 +291,8 @@ class Client:
             self.vault.put("next_private", None)
 
     def retire(self):
-        require(not self.vault.head(), "Sync pending work before offboarding", 409)
+        require(not self.vault.check_queue() and not self.vault.get("loss_count"),
+                "Sync pending work before offboarding", 409)
         result = self.exchange("retire", {})
         require(result["state"] in ("revoked", "rejected"))
 
@@ -298,7 +317,29 @@ class Client:
             return 0
         return self.flush_current(maximum)
 
-    def flush_current(self, maximum=32):
+    def deliver_result(self, result):
+        """Report acceptance only for this exact action, never its replacement loss notice."""
+        expected = result.get("event")
+        result["delivery"] = "unconfirmed"
+        if not expected:
+            return result
+        receipts = set()
+        if self.vault.get("error") is None:
+            try:
+                self.flush_current(maximum=8, receipts=receipts)
+            except Exception:
+                pass  # The signed service cursor will resolve an ambiguous delivery on reconnect.
+        if expected in receipts:
+            result["delivery"] = "accepted"
+        else:
+            try:
+                if self.vault.queued(expected):
+                    result["delivery"] = "pending"
+            except QueueFault:
+                pass
+        return result
+
+    def flush_current(self, maximum=32, *, receipts=None):
         """Deliver after a successful exchange in the same exclusive operation.
 
         The reply already reconciled the cursor. A new operation always polls first,
@@ -306,8 +347,13 @@ class Client:
         """
         require(not self.vault.get("error") and self.vault.get("state") == "active",
                 "Refresh before sending evidence", 409)
+        self.vault.check_queue()
         count = 0
         while count < maximum and self.vault.get("state") == "active":
+            if self.vault.get("loss_count") and self.vault.room():
+                with self.vault.transaction():
+                    self.event("loss", {"count": self.vault.get("loss_count"), "reason": "queue_full"})
+                    self.vault.put("loss_count", 0)
             head = self.vault.head()
             if not head:
                 break
@@ -316,12 +362,16 @@ class Client:
                         "payload": {"count": 1, "reason": "expired"}}
                 self.vault.replace(head)
             try:
-                self.exchange("event", head)
+                reply = self.exchange("event", head)
+                if receipts is not None:
+                    receipts.add(reply["accepted"])
             except transport.Declined as exc:
                 if exc.status not in (400, 409) or head["type"] == "loss":
                     raise
                 # A signed poll distinguishes a lost acceptance from a permanent schema rejection.
                 reply = self.poll()
+                if receipts is not None and reply["seq"] == head["seq"] and reply["last_hash"] == digest(head):
+                    receipts.add(reply["last_hash"])
                 if reply["state"] != "active":
                     break
                 if self.vault.head() == head:
@@ -333,14 +383,11 @@ class Client:
                         self.vault.put("last_event", "A refused report was archived locally. Check client compatibility.")
                     self.exchange("event", replacement)
             count += 1
-        if self.vault.get("state") == "active" and self.vault.get("loss_count") and self.vault.room():
-            with self.vault.transaction():
-                self.event("loss", {"count": self.vault.get("loss_count"), "reason": "queue_full"})
-                self.vault.put("loss_count", 0)
         return count
 
     def scan(self, *, force=False):
         self.cached()
+        self.vault.check_queue()
         ownership = self.identity["class"]
         if ownership == "limited":
             return False
@@ -385,6 +432,11 @@ class Client:
                 pass
         pending = [row for row in self.vault.get("approvals", {}).values() if row["expires"] > now()]
         checked = info.get("repository_check") == "github_origin"
+        try:
+            queued = self.vault.check_queue()
+            losses = self.vault.get("loss_count", 0)
+        except QueueFault:
+            queued, losses, policy = None, None, None
         return {"state": self.vault.get("state"), "repository_alert_pending": bool(self.vault.get("repository_alert")),
                 "repository_check": "github_origin" if checked else "assigned",
                 "agent_version": __version__, "repo": info.get("repo"),
@@ -401,5 +453,6 @@ class Client:
                 "error": self.vault.get("error"), "last_event": self.vault.get("last_event"),
                 "archived": archived, "archived_bytes": size,
                 "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,
-                "queued": self.vault.pending()[0], "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "queued": queued, "queue_needs_attention": queued is None, "unreported_losses": losses,
+                "requests": pending, "privacy": NOTICE.get(info.get("class")),
                 "notice": PRIVACY + (" " + GITHUB_NOTICE if checked else ""), "storage": "private pilot file" if self.vault.pilot else "OS credential store"}
