@@ -2,8 +2,7 @@
 
 Runs locally. Never opens a network connection. Never reads, stores or prints a
 secret's value: only the name of the variable or config key that holds it. MCP
-commands and URLs are reduced to the program name or scheme://host. Never runs
-another program (not even git).
+commands and URLs are reduced to the program name or scheme://host. Only the explicit open-tabs option invokes macOS osascript.
 """
 import json
 import os
@@ -16,7 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 NOTE = ("Local scan only. Nothing left this machine. Secret values were never read into the report. "
         "Finding nothing does not prove there is no AI here.")
@@ -642,7 +641,7 @@ def validate_rules(rules):
     return rules
 
 
-def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None, mac_discovery=False):
+def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None, mac_discovery=False, open_tabs=False):
     home = Path(home)
     rules = validate_rules(rules)
     roots = [Path(r) for r in (roots or [home])]
@@ -685,7 +684,7 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
             raise ValueError("Mac discovery requires macOS")
         from .mac import discover
         extra["mac_discovery"] = discover(home.absolute(), AI_APPS, days, with_activity,
-                                           platform.system() == "Darwin" and home == Path.home(), Path(apps_dir))
+                                           platform.system() == "Darwin" and home == Path.home(), Path(apps_dir), tabs=open_tabs and with_activity)
     return {**extra, "tool": "xova-scan", "version": __version__, "note": NOTE, "found": rep.found,
             "reach": {k: sorted(v) for k, v in sorted(rep.reach.items())},
             "activity": act, "findings": findings, "unreadable": rep.unreadable, "roots": [str(r) for r in roots]}

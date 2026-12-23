@@ -19,8 +19,8 @@ Run `xova-scan --mac-discovery --days 30` with the Mac user's permission.
 The scan reads local browser history to match known AI sites, including grok.com
 and the Grok routes on X. It checks available Safari, Firefox and Chromium
 history databases, Firefox extension records, bundled Safari extensions and Chromium extension manifests.
-It also checks current user executable names via libproc. Add `--no-activity`
-to skip both history and agent logs. No administrator privileges are required.
+It also checks current user executable names via libproc and supported site storage folder names. Add `--no-activity`
+to skip history, site storage and agent logs. No administrator privileges are required.
 
 Only catalog labels and coverage are added to the terminal and JSON report.
 No browser URLs, queries, profile names or process arguments are reported.
@@ -30,7 +30,14 @@ History can include synced devices. Disabled extensions and old versions can
 remain on disk. Private browsing, deleted history, unreadable or custom
 profiles, unbundled extensions, renamed tools, embedded features and unrecognized
 providers can be missed. Only listed sources were checked, possibly partially.
-The scan does not control browsers or inspect open tabs.
+Add `--open-tabs` for an optional read of tab addresses via macOS Automation
+in running Safari, Chrome, Brave, Edge, Arc, Opera, Chromium and Vivaldi.
+Availability depends on each browser's scripting support. This can include
+private windows. Only matched catalog labels are reported. Decline access
+to skip a browser. Firefox live tabs are unsupported. No prompts, page text
+or cookie contents are requested. Site storage uses folder names only and
+can be older than the visit window. Broad Chromium extension host access
+is a request in a manifest, not a verified grant. No settings are changed.
 
 ## Quick start
 
@@ -55,7 +62,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.5.0: 9 AI items on this machine, 5 problems
+xova-scan 0.6.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase
@@ -170,7 +177,7 @@ python3 -m xova_scan.cli --no-activity    # skip agent logs entirely (faster)
 ## What it promises (and tests)
 
 - **Nothing leaves your machine.** It never opens a network connection.
-- **It never runs other programs**, not even git.
+- **Default scans run no other programs.** Only explicit live tab checks use /usr/bin/osascript.
 - **Secret values are never read into the report.** Only the names of the variables that hold them. Anything shaped like a key is redacted, even inside names and paths.
 - **It never says a key file is safe.** Git ignore rules are too subtle to judge reliably, so it gives you the command to check instead.
 - **It won't crash or hang on odd files** (huge, binary, malformed, special files).
@@ -180,7 +187,7 @@ Each promise is covered by the test suite (`python3 -m unittest discover -s test
 
 ## What it doesn't do
 
-- It can't see AI that runs only in the cloud or in a browser tab without a local trace (for example ChatGPT on the web). It notices AWS, Azure and Google Cloud are set up on the machine, but never reads inside them.
+- It can miss cloud or embedded AI without a supported local signal. It notices AWS, Azure and Google Cloud are set up on the machine, but never reads inside them.
 - Agent activity covers Claude Code, Codex and Claude Desktop logs today. Other agents' activity isn't read yet.
 - Finding nothing does not prove there's no AI on the machine.
 

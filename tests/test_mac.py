@@ -105,3 +105,48 @@ class MacTests(unittest.TestCase):
     @unittest.skipUnless(__import__("sys").platform == "darwin", "requires Darwin libproc")
     def test_live_mac_process_api(self):
         self.assertTrue(list(mac.executables()))
+
+    def test_tabs_only_no_history_and_output_privacy(self):
+        from subprocess import CompletedProcess
+        answer = CompletedProcess([], 0, b"https://x.com/i/grok?secret=hidden\nhttps://example.org/private")
+        with patch.object(mac, "executables", return_value=["Google Chrome"]), \
+                patch.object(mac.subprocess, "run", return_value=answer) as runner:
+            result = mac.discover(self.home, [], 30, True, True, tabs=True)
+        self.assertEqual(result["signals"], [{"source": "Chrome open tabs", "tool": "Grok"}])
+        self.assertNotIn("hidden", json.dumps(result))
+        self.assertNotIn("example.org", json.dumps(result))
+        self.assertEqual(runner.call_args.args[0][0], "/usr/bin/osascript")
+        self.assertIn("No browser history could be checked", result["coverage_notes"])
+
+    def test_tab_permission_denied(self):
+        with patch.object(mac, "executables", return_value=["Safari"]), \
+                patch.object(mac, "open_sites", side_effect=PermissionError):
+            result = mac.discover(self.home, [], 30, True, True, tabs=True)
+        self.assertIn("Safari open tabs", result["incomplete"])
+        self.assertFalse(result["signals"])
+
+    def test_storage_and_permissions(self):
+        folder = self.chrome / "IndexedDB/https_grok.com_0.indexeddb.leveldb"
+        folder.mkdir(parents=True)
+        self.write(self.chrome / "Extensions/id/ver/manifest.json",
+                   {"name": "ChatGPT", "host_permissions": ["<all_urls>"]})
+        report = self.discover()
+        self.assertIn({"source": "Chrome site storage", "tool": "Grok"}, report["signals"])
+        self.assertEqual(report["broad_extension_access"], ["ChatGPT"])
+        self.assertIsNone(mac.origin("https_grok.com.evil.org_0.indexeddb.leveldb", "Chromium"))
+        self.assertFalse(any("storage" in s["source"] for s in self.discover(False)["signals"]))
+
+    def test_no_tab_query_by_default(self):
+        with patch.object(mac, "executables", return_value=["Safari"]), \
+                patch.object(mac, "open_sites", side_effect=AssertionError):
+            self.discover(live=True)
+
+    @unittest.skipUnless(__import__("sys").platform == "darwin", "requires macOS AppleScript")
+    def test_mac_script_compiles(self):
+        import subprocess
+        real_run = subprocess.run
+        def compile_only(args, **kwargs):
+            return real_run(["/usr/bin/osacompile", "-o", str(self.home / "test.scpt"),
+                             "-e", args[-1]], check=True, capture_output=True)
+        with patch.object(mac.subprocess, "run", side_effect=compile_only):
+            mac.open_sites("Safari")

@@ -42,14 +42,29 @@ def _print(report):
         return f"  [{status}]" if show_status else ""
     mac = report.get("mac_discovery")
     if mac or not found:
-        print(f"xova-scan {report['version']}: {len(found)} inventory matches, {len(findings)} rule findings")
+        names = sorted({s["tool"] for s in mac["signals"]}) if mac else []
+        print(f"xova-scan {report['version']}")
+        if names:
+            print("Mac evidence for: " + ", ".join(names))
+        print(f"Inventory matches: {len(found)}. Inventory and log rule findings: {len(findings)}.")
         if mac:
             print("Additional Mac evidence (separate from inventory)")
             for item in mac["signals"]:
                 print(f"  {item['source']}: {item['tool']}")
             if not mac["signals"]:
                 print("  No additional supported matches.")
-            print("Checked at least one source for: " + (", ".join(mac["checked"]) or "none"))
+            for name in mac["broad_extension_access"]:
+                print(f"  Review {name}: manifest requests access across websites. Check site access in Extensions.")
+            print("Sources checked:")
+            for source in mac["checked"]:
+                total = mac["records_checked"].get(source)
+                suffix = f" ({total} files)" if total else ""
+                print(f"  {source}{suffix}")
+            for reason in mac["coverage_notes"]:
+                print(f"  ? {reason}")
+            if mac["coverage_notes"] or mac["incomplete"]:
+                print("Some sources were unavailable. Keep a supported browser open and review any macOS prompts.")
+            print("Site storage can predate this scan. Open tabs and visits alone do not prove use.")
             if mac["incomplete"]:
                 print("Incomplete or blocked: " + ", ".join(mac["incomplete"]))
             if mac["history_days"] is not None:
@@ -231,6 +246,8 @@ def main(argv=None):
     p.add_argument("roots", nargs="*", help="folders to search for code (default: your home folder)")
     p.add_argument("--rules", help="JSON rules file, e.g. {\"approved\": [\"Claude\", \"openai\"]}")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.add_argument("--open-tabs", action="store_true",
+                   help="with --mac-discovery, ask running supported browsers for tab URLs locally")
     p.add_argument("--mac-discovery", action="store_true",
                    help="check Mac processes, browser extensions and recent site visits locally")
     p.add_argument("--no-activity", action="store_true", help="skip agent logs and browser history")
@@ -248,6 +265,8 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             print(f"xova-scan: bad rules file {a.rules}: {exc}", file=sys.stderr)
             return sys.exit(2)
+    if a.open_tabs and (not a.mac_discovery or a.no_activity or Path(a.home) != Path.home()):
+        p.error("--open-tabs needs --mac-discovery with activity and the current home")
     if a.mac_discovery:
         if sys.platform != "darwin":
             p.error("--mac-discovery requires macOS")
@@ -256,7 +275,7 @@ def main(argv=None):
         if not 1 <= a.days <= 36500:
             p.error("choose 1 to 36500 days")
     report = scan(home=a.home, apps_dir=a.apps, roots=a.roots or None, rules=rules,
-                  with_activity=not a.no_activity, days=a.days, mac_discovery=a.mac_discovery)
+                  with_activity=not a.no_activity, days=a.days, mac_discovery=a.mac_discovery, open_tabs=a.open_tabs)
     if a.export_xova:
         import datetime
         import platform as _platform

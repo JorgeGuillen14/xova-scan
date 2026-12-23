@@ -6,6 +6,7 @@ import plistlib
 import re
 import sqlite3
 import stat
+import subprocess
 import time
 from contextlib import closing
 from pathlib import Path
@@ -53,9 +54,10 @@ def site(url):
         if re.match(r"^/(?:i/)?grok(?:/|$)", parsed.path, re.I):
             return "Grok"
         return
-    for domain, name in SITES.items():
-        if host == domain or host.endswith("." + domain):
-            return name
+    while host:
+        if host in SITES:
+            return SITES[host]
+        host = host.partition(".")[2]
 
 
 def history(path, engine, days):
@@ -131,8 +133,67 @@ def executables():
             yield Path(os.fsdecode(buf.value)).name
 
 
-def discover(home, apps, days, include_history, live, apps_dir=None):
+
+# Only fixed browser names are allowed in AppleScript. Never interpolate a URL.
+BROWSERS = {"Safari": "Safari", "Google Chrome": "Chrome", "Google Chrome Beta": "Chrome Beta",
+            "Microsoft Edge": "Edge", "Brave Browser": "Brave", "Vivaldi": "Vivaldi",
+            "Chromium": "Chromium", "Arc": "Arc", "Opera": "Opera"}
+
+
+def open_sites(executable):
+    """One read-only query per running supported browser. Do not log output/errors."""
+    if executable not in BROWSERS:
+        raise ValueError
+    program = f'''if application "{executable}" is not running then return ""
+tell application "{executable}"
+    set urls to {{}}
+    repeat with win in windows
+        set urls to urls & (get URL of every tab of win)
+    end repeat
+    set AppleScript's text item delimiters to linefeed
+    return urls as text
+end tell'''
+    result = subprocess.run(["/usr/bin/osascript", "-e", program], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+                            check=False)
+    if result.returncode:
+        raise OSError
+    return {name for url in result.stdout.decode("utf8", "replace").splitlines() if (name := site(url))}
+
+
+def origin(folder, engine):
+    # Directory names only. Do not open any database, key, cookie or session contents.
+    pattern = {"Chromium": r"https?_([a-z0-9.-]+)_\d+\.indexeddb\.(?:leveldb|blob)",
+               "Firefox": r"https?\+\+\+([a-z0-9.-]+)(?:\^.*)?",
+               "Safari": r"https?_([a-z0-9.-]+)_\d+"}[engine]
+    match = re.fullmatch(pattern, folder, re.I)
+    if match:
+        return site("https://" + match[1])
+
+
+def extension_access(path):
+    data = metadata(path)
+    label = extension(manifest_name(path))
+    if not label:
+        return None, False
+    permissions = set()
+    for field in ("permissions", "host_permissions"):
+        values = data.get(field, [])
+        if isinstance(values, list):
+            permissions.update(v for v in values if isinstance(v, str))
+    scripts = data.get("content_scripts")
+    if isinstance(scripts, list):
+        for script in scripts:
+            if isinstance(script, dict) and isinstance(script.get("matches"), list):
+                permissions.update(v for v in script["matches"] if isinstance(v, str))
+    return label, bool(permissions.intersection({"<all_urls>", "*://*/*", "https://*/*", "http://*/*"}))
+
+
+def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False):
     checks, gaps, hits = set(), set(), set()
+    reasons, broad = set(), set()
+    counts = {}
+    running = set()
     support = home / "Library/Application Support"
     errors = (OSError, ValueError, sqlite3.Error, RecursionError, OverflowError)
 
@@ -152,12 +213,25 @@ def discover(home, apps, days, include_history, live, apps_dir=None):
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError
             names = reader(path)
+            counts[label] = counts.get(label, 0) + 1
             checks.add(label)
             hits.update((label, n) for n in names if n)
         except FileNotFoundError:
             pass
-        except errors:
+        except errors as exc:
             gaps.add(label)
+            if isinstance(exc, PermissionError):
+                reasons.add(label + ": access denied")
+            elif isinstance(exc, sqlite3.OperationalError):
+                reasons.add(label + ": database unavailable or busy")
+            else:
+                reasons.add(label + ": unreadable record")
+
+    def chromium_extension(path):
+        name, wide = extension_access(path)
+        if wide:
+            broad.add(name)
+        return [name]
 
     def firefox(path):
         addons = metadata(path).get("addons")
@@ -176,10 +250,21 @@ def discover(home, apps, days, include_history, live, apps_dir=None):
         elif engine == "Chromium":
             for ext in dirs(root / "Extensions", label):
                 for version in dirs(ext, label):
-                    inspect(version / "manifest.json", label, lambda p: [extension(manifest_name(p))])
+                    inspect(version / "manifest.json", label, chromium_extension)
         if include_history:
             filename = {"Firefox": "places.sqlite", "Chromium": "History", "Safari": "History.db"}[engine]
-            inspect(root / filename, browser + " site visits", lambda p: history(p, engine, days))
+            label = browser + " site visits"
+            before = counts.get(label, 0)
+            inspect(root / filename, label, lambda p: history(p, engine, days))
+            if before == counts.get(label, 0) and label not in gaps:
+                reasons.add(browser + ": history missing in at least one profile")
+            storage = {"Chromium": "IndexedDB", "Firefox": "storage/default",
+                       "Safari": "Databases/IndexedDB"}[engine]
+            label = browser + " site storage"
+            for folder in dirs(root / storage, label):
+                checks.add(label)
+                if name := origin(folder.name, engine):
+                    hits.add((label, name))
 
     def safari_extension(path):
         data = metadata(path, plistlib.loads)
@@ -206,7 +291,8 @@ def discover(home, apps, days, include_history, live, apps_dir=None):
         if browser == "Opera":
             profile(root, browser, "Chromium")
         for folder in dirs(root, browser):
-            if folder.name == "Default" or folder.name.startswith("Profile "):
+            if (folder.name == "Default" or folder.name.startswith("Profile ")
+                    or (folder / "History").is_file() or (folder / "Extensions").is_dir()):
                 profile(folder, browser, "Chromium")
     for folder in dirs(support / "Firefox/Profiles", "Firefox"):
         profile(folder, "Firefox", "Firefox")
@@ -225,10 +311,30 @@ def discover(home, apps, days, include_history, live, apps_dir=None):
                       "claude": "Claude", "grok": "Grok", "lmstudio": "LM Studio"})
         try:
             for name in executables():
+                if name in BROWSERS or name == "firefox":
+                    running.add(name)
                 if name.casefold() in names:
                     hits.add((label, names[name.casefold()]))
             checks.add(label)
         except (OSError, AttributeError):
             gaps.add(label)
-    return {"signals": [{"source": s, "tool": n} for s, n in sorted(hits)],
+    if tabs and live and include_history:
+        for executable in sorted(running):
+            if executable not in BROWSERS:
+                reasons.add("Firefox: live tabs unsupported")
+                continue
+            label = BROWSERS[executable] + " open tabs"
+            try:
+                hits.update((label, n) for n in open_sites(executable))
+                checks.add(label)
+            except (OSError, subprocess.TimeoutExpired):
+                gaps.add(label)
+                reasons.add(label + ": browser access unavailable or denied")
+        if not running.intersection(BROWSERS):
+            reasons.add("No supported running browser available for open tabs")
+    if include_history and not any(k.endswith(" site visits") for k in checks):
+        reasons.add("No browser history could be checked")
+    return {"coverage_notes": sorted(reasons), "records_checked": dict(sorted(counts.items())),
+            "broad_extension_access": sorted(broad),
+            "signals": [{"source": s, "tool": n} for s, n in sorted(hits)],
             "checked": sorted(checks), "incomplete": sorted(gaps), "history_days": days if include_history else None}
