@@ -67,7 +67,7 @@ def _print(report):
         known = {row["match"] for row in apps if row["match"]}
         active = {s["tool"] for s in mac["signals"] if s["source"].startswith("Running")}
         possible = [row for row in apps if row["reason"].startswith("possible AI")]
-        print(f"XOVA Scan {report['version']}   |   Mac AI discovery")
+        print(f"xova-scan {report['version']}   |   Mac AI discovery")
         print(f"Checked {len(apps)} app bundles and {mac['process_count']} running processes.")
         if not known and not active:
             print("No recognized AI app. Search the app inventory for any tool you expected.")

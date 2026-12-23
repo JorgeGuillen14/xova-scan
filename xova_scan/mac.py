@@ -278,7 +278,7 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False,
             label = browser + " site visits"
             before = counts.get(label, 0)
             inspect(root / filename, label, lambda p: history(p, engine, days, totals, label))
-            if before == counts.get(label, 0) and label not in gaps:
+            if before == counts.get(label, 0) and label not in gaps and root.is_dir():
                 reasons.add(browser + ": history missing in at least one profile")
             storage = {"Chromium": "IndexedDB", "Firefox": "storage/default",
                        "Safari": "Databases/IndexedDB"}[engine]
