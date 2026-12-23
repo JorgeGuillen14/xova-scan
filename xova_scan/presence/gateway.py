@@ -103,6 +103,9 @@ class Gateway:
                 elif (action == "edit" and online
                       and bundle["matrix"]["online"]["work"][action]["decision"] == "approval"):
                     previous = digest(scope.read(name))
+                elif (action == "read" and online
+                      and bundle["matrix"]["online"]["work"][action]["decision"] == "approval"):
+                    previous = scope.metadata(name)
                 else:
                     scope.metadata(name)
             except FileNotFoundError:
@@ -162,7 +165,7 @@ class Gateway:
 
     def _effect(self, action, name, text, prior):
         if action == "read":
-            file = self.client.scope.read(name)
+            file = self.client.scope.read(name, expected=prior)
             return {"text": file.decode("utf-8"), "revision": digest(file)}
         if action in ("create", "edit"):
             return {"revision": self.client.scope.write(name, text, prior)}
@@ -226,6 +229,10 @@ class Gateway:
                     self.client.scope.check()
                 except (OSError, ValueError):
                     self.client.flag_repository()
+                    return self._deny(data, "unsafe_path")
+            if data["decision"] in ("allow", "permit") and action in ("read", "create", "edit"):
+                latest, _, _ = self._prepare(action, name, text, version, online, extra, resume, bundle)
+                if latest["request_hash"] != data["request_hash"]:
                     return self._deny(data, "unsafe_path")
             # Do not claim execution or override any client permission prompt.
             data["outcome"] = "handed_off"

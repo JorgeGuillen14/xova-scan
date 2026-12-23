@@ -191,11 +191,24 @@ class Scope:
                 "Use a single regular work file")
         return entry
 
-    def read(self, name, limit=MAX_FILE):
+    @staticmethod
+    def _revision(info):
+        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode]
+
+    def _confirm_parent(self, name, directory):
+        # A pinned descriptor may now point to a directory moved out of scope.
+        # Resolve the original name again rather than publishing to a detached tree.
+        with self.parent(name) as (current, _):
+            if directory is not None:
+                require(os.path.samestat(os.fstat(directory), os.fstat(current)), "Work folder changed", 409)
+
+    def read(self, name, limit=MAX_FILE, *, expected=None):
         with self.parent(name) as (directory, leaf):
+            revision = self._revision(self._inspect(directory, leaf))
+            require(expected is None or expected == revision, "Work file changed. Request a new review.", 409)
             data = self._read(directory, leaf, limit)
-            if self.github_repo is not None:
-                self.check()
+            self._confirm_parent(name, directory)
+            require(self._revision(self._inspect(directory, leaf)) == revision, "Work file changed", 409)
             return data
 
     def _read(self, directory, leaf, limit):
@@ -209,14 +222,16 @@ class Scope:
             require(stat.S_ISREG(after.st_mode) and after.st_nlink == 1 and os.path.samestat(before, after),
                     "Work file changed")
             data = stream.read(limit + 1)
-            require(len(data) <= limit and b"\x00" not in data and os.fstat(fd).st_mtime_ns == after.st_mtime_ns,
+            require(len(data) == after.st_size <= limit and b"\x00" not in data
+                    and self._revision(os.fstat(fd)) == self._revision(after)
+                    and self._revision(self._inspect(directory, leaf)) == self._revision(before),
                     "A stable UTF-8 work file is required")
             return data
 
     def metadata(self, name):
         with self.parent(name) as (directory, leaf):
             info = self._inspect(directory, leaf)
-            return [info.st_ino, info.st_size, info.st_mtime_ns]
+            return self._revision(info)
 
     def write(self, name, text, prior):
         """Create without clobbering, or replace only the reviewed file revision."""
@@ -229,13 +244,30 @@ class Scope:
                 temporary = leaf.with_name(temporary)
             flags = os.O_WRONLY | os.O_EXCL | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             fd = os.open(temporary, flags, 0o600, dir_fd=directory)
+            owned = None
             try:
                 with os.fdopen(fd, "wb") as stream:
+                    owned = os.fstat(fd)
                     _windows_location(fd, temporary)
                     stream.write(data)
                     stream.flush()
-                    os.fsync(stream.fileno())
-                self.check()
+                    os.fsync(fd)
+                    if prior is not None:
+                        existing = self._inspect(directory, leaf)
+                        require(digest(self._read(directory, leaf, MAX_FILE)) == prior,
+                                "Work file changed. Request a new review.", 409)
+                        if directory is not None:
+                            require(existing.st_uid == os.getuid() and existing.st_mode & stat.S_IWUSR
+                                    and not (existing.st_mode & 0o7000), "Choose a writable file you own")
+                            require(os.path.samestat(owned, self._inspect(directory, temporary)),
+                                    "The pending write changed", 409)
+                            os.fchmod(fd, existing.st_mode & 0o777)
+                            os.fsync(fd)
+                self._confirm_parent(name, directory)
+                pending = self._inspect(directory, temporary)
+                require(os.path.samestat(owned, pending) and self._read(directory, temporary, MAX_FILE) == data
+                        and self._revision(self._inspect(directory, temporary)) == self._revision(pending),
+                        "The pending write changed", 409)
                 if prior is None:
                     if os.name == "nt":
                         os.rename(temporary, leaf)  # Windows rename refuses a destination that already exists.
@@ -243,19 +275,22 @@ class Scope:
                     else:
                         os.link(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
                 else:
-                    existing = self._inspect(directory, leaf)
-                    require(digest(self._read(directory, leaf, MAX_FILE)) == prior,
-                            "Work file changed. Request a new review.", 409)
-                    if directory is not None:
-                        require(existing.st_uid == os.getuid() and not (existing.st_mode & 0o7000),
-                                "Choose an ordinary work file owned by your account")
-                        os.chmod(temporary, existing.st_mode & 0o777, dir_fd=directory)
-                    require(os.path.samestat(existing, self._inspect(directory, leaf)), "Work file replaced", 409)
+                    require(self._revision(existing) == self._revision(self._inspect(directory, leaf)),
+                            "Work file replaced", 409)
                     os.replace(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory)
                     temporary = None
             finally:
-                if temporary is not None:
-                    os.unlink(temporary, dir_fd=directory)
+                if temporary is not None and owned is not None:
+                    try:
+                        entry = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
+                        if os.path.samestat(owned, entry):
+                            os.unlink(temporary, dir_fd=directory)
+                    except FileNotFoundError:
+                        pass
                 if directory is not None:
                     os.fsync(directory)
+            self._confirm_parent(name, directory)
+            require(os.path.samestat(owned, self._inspect(directory, leaf))
+                    and self._read(directory, leaf, MAX_FILE) == data,
+                    "The written revision could not be confirmed", 409)
         return digest(data)
