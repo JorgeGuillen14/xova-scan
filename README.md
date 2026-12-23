@@ -1,6 +1,6 @@
 # xova-scan
 
-**See every AI tool on your computer, what it can reach, and what it has been doing. One command, nothing leaves your machine.**
+**Find supported AI tools on your computer, what they can reach, and what they have been doing. One command, nothing leaves your machine.**
 
 AI assistants and agents now run commands, edit files, open browsers and connect to your databases and accounts, often through MCP servers you added once and forgot about. xova-scan answers:
 
@@ -12,6 +12,25 @@ AI assistants and agents now run commands, edit files, open browsers and connect
 It works on **macOS, Windows and Linux**, needs only **Python 3.11+**, and has **no dependencies**.
 
 ---
+
+## Optional Mac discovery
+
+Run `xova-scan --mac-discovery --days 30` with the Mac user's permission.
+The scan reads local browser history to match known AI sites, including grok.com
+and the Grok routes on X. It checks available Safari, Firefox and Chromium
+history databases, Firefox extension records, bundled Safari extensions and Chromium extension manifests.
+It also checks current user executable names via libproc. Add `--no-activity`
+to skip both history and agent logs. No administrator privileges are required.
+
+Only catalog labels and coverage are added to the terminal and JSON report.
+No browser URLs, queries, profile names or process arguments are reported.
+These signals are separate from inventory, rules and team exports. Matching a
+site, process or extension name does not establish that someone sent a prompt.
+History can include synced devices. Disabled extensions and old versions can
+remain on disk. Private browsing, deleted history, unreadable or custom
+profiles, unbundled extensions, renamed tools, embedded features and unrecognized
+providers can be missed. Only listed sources were checked, possibly partially.
+The scan does not control browsers or inspect open tabs.
 
 ## Quick start
 
@@ -36,7 +55,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.4.1: 9 AI items on this machine, 5 problems
+xova-scan 0.5.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase

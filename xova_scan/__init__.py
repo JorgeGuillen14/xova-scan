@@ -16,7 +16,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 NOTE = ("Local scan only. Nothing left this machine. Secret values were never read into the report. "
         "Finding nothing does not prove there is no AI here.")
@@ -26,7 +26,10 @@ MAX_DEPTH = 6
 
 AI_APPS = ["ChatGPT", "ChatGPT Classic", "Claude", "Cursor", "Windsurf", "Antigravity", "Ollama", "LM Studio",
            "Perplexity", "Copilot", "Microsoft Copilot", "Gemini", "Jan", "Msty", "Zed", "Warp", "Raycast AI",
-           "Superwhisper", "Granola", "Notion AI", "GitHub Copilot"]
+           "Superwhisper", "Granola", "Notion AI", "GitHub Copilot", "Grok", "DeepSeek", "ChatGPT Atlas",
+           "Comet", "Codex", "Open WebUI", "AnythingLLM", "GPT4All", "DiffusionBee", "Draw Things",
+           "Chatbox", "Msty Studio", "MacWhisper", "WitAI", "BoltAI", "Cherry Studio", "ChatWise",
+           "Windsurf Next", "Claude Desktop", "Le Chat", "Kiro", "Trae", "Amazon Q", "Replit"]
 
 AI_LIBRARIES = {
     "openai", "anthropic", "@anthropic-ai/sdk", "@anthropic-ai/claude-agent-sdk", "claude-agent-sdk",
@@ -395,12 +398,17 @@ CLOUD = [("AWS", (".aws",)), ("Azure", (".azure",)), ("Google Cloud", (".config/
 
 def _scan_apps(apps_dir: Path, rep, home: Path, system: str):
     if system == "Darwin":
-        for d in (apps_dir, home / "Applications"):
+        for d in (apps_dir, home / "Applications", home / "Applications/Chrome Apps.localized",
+                  home / "Applications/Edge Apps.localized", home / "Applications/Brave Browser Apps.localized"):
             if d.is_dir():
-                present = {p.stem for p in d.glob("*.app")}
+                try:
+                    present = {p.stem.casefold(): p for p in d.iterdir() if p.suffix.lower() == ".app"}
+                except OSError:
+                    rep.unreadable.append(str(d))
+                    continue
                 for app in AI_APPS:
-                    if app in present:
-                        rep.add("ai_app", app, str(d / f"{app}.app"))
+                    if app.casefold() in present:
+                        rep.add("ai_app", app, str(present[app.casefold()]))
         return
     if system == "Windows":
         local = home / "AppData/Local"
@@ -634,7 +642,7 @@ def validate_rules(rules):
     return rules
 
 
-def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None):
+def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None, mac_discovery=False):
     home = Path(home)
     rules = validate_rules(rules)
     roots = [Path(r) for r in (roots or [home])]
@@ -671,6 +679,13 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
     rep.found.sort(key=lambda f: (kinds.index(f["kind"]) if f["kind"] in kinds else 99, f["name"], f["where"]))
     findings.sort(key=lambda f: (f["rule"], f["subject"], f.get("where", "")))
     rep.unreadable = sorted({_safe_path(u) for u in rep.unreadable})
-    return {"tool": "xova-scan", "version": __version__, "note": NOTE, "found": rep.found,
+    extra = {}
+    if mac_discovery:
+        if system != "Darwin":
+            raise ValueError("Mac discovery requires macOS")
+        from .mac import discover
+        extra["mac_discovery"] = discover(home.absolute(), AI_APPS, days, with_activity,
+                                           platform.system() == "Darwin" and home == Path.home(), Path(apps_dir))
+    return {**extra, "tool": "xova-scan", "version": __version__, "note": NOTE, "found": rep.found,
             "reach": {k: sorted(v) for k, v in sorted(rep.reach.items())},
             "activity": act, "findings": findings, "unreadable": rep.unreadable, "roots": [str(r) for r in roots]}

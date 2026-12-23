@@ -40,8 +40,27 @@ def _print(report):
 
     def tag(status):
         return f"  [{status}]" if show_status else ""
-    print(f"xova-scan {report['version']}: {_plural(len(found), 'AI item')} on this machine, "
-          f"{_plural(len(findings), 'problem')}\n")
+    mac = report.get("mac_discovery")
+    if mac or not found:
+        print(f"xova-scan {report['version']}: {len(found)} inventory matches, {len(findings)} rule findings")
+        if mac:
+            print("Additional Mac evidence (separate from inventory)")
+            for item in mac["signals"]:
+                print(f"  {item['source']}: {item['tool']}")
+            if not mac["signals"]:
+                print("  No additional supported matches.")
+            print("Checked at least one source for: " + (", ".join(mac["checked"]) or "none"))
+            if mac["incomplete"]:
+                print("Incomplete or blocked: " + ", ".join(mac["incomplete"]))
+            if mac["history_days"] is not None:
+                print(f"Visits cover up to {mac['history_days']} days. Visits do not prove AI use.")
+            else:
+                print("History disabled.")
+            print("Extension records may be inactive. Running programs may be idle.")
+        print("Coverage is partial. Unlisted sources are unverified. Zero matches does not mean zero AI.\n")
+    else:
+        print(f"xova-scan {report['version']}: {_plural(len(found), 'AI item')} on this machine, "
+              f"{_plural(len(findings), 'problem')}\n")
 
     if report.get("reach"):
         print("What your AI can reach")
@@ -212,7 +231,9 @@ def main(argv=None):
     p.add_argument("roots", nargs="*", help="folders to search for code (default: your home folder)")
     p.add_argument("--rules", help="JSON rules file, e.g. {\"approved\": [\"Claude\", \"openai\"]}")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
-    p.add_argument("--no-activity", action="store_true", help="skip reading AI agents' local logs")
+    p.add_argument("--mac-discovery", action="store_true",
+                   help="check Mac processes, browser extensions and recent site visits locally")
+    p.add_argument("--no-activity", action="store_true", help="skip agent logs and browser history")
     p.add_argument("--export-xova", metavar="DIR", help="write XOVA inventory import files (Not reviewed) to DIR")
     p.add_argument("--team", help="XOVA department ID that will own the imported entries (required with --export-xova)")
     p.add_argument("--days", type=int, default=30, help="how many days of agent activity to read (default 30)")
@@ -227,8 +248,15 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             print(f"xova-scan: bad rules file {a.rules}: {exc}", file=sys.stderr)
             return sys.exit(2)
+    if a.mac_discovery:
+        if sys.platform != "darwin":
+            p.error("--mac-discovery requires macOS")
+        if a.export_xova:
+            p.error("Mac evidence is local only. Use --json or omit --mac-discovery for inventory export.")
+        if not 1 <= a.days <= 36500:
+            p.error("choose 1 to 36500 days")
     report = scan(home=a.home, apps_dir=a.apps, roots=a.roots or None, rules=rules,
-                  with_activity=not a.no_activity, days=a.days)
+                  with_activity=not a.no_activity, days=a.days, mac_discovery=a.mac_discovery)
     if a.export_xova:
         import datetime
         import platform as _platform
