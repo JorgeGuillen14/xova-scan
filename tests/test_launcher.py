@@ -17,5 +17,6 @@ class LauncherTest(unittest.TestCase):
                                     env={**os.environ, "HOME": tmp}, timeout=240,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr[-1500:])
-            self.assertIn("xova-scan 0.6.0", result.stdout)
+            self.assertIn("xova-scan 0.7.0", result.stdout)
             self.assertIn("History disabled", result.stdout)
+            self.assertIn("App matches: Grok", result.stdout)

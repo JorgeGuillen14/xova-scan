@@ -34,6 +34,27 @@ SEVERITY = ["agent-runs-without-asking", "secret-in-ai-logs", "no-secrets-in-mcp
             "unpinned-mcp-server", "approved-tools-only"]
 
 
+def _save_mac_report(report, filename):
+    """Private plain text. Never overwrite an existing report or follow a destination symlink."""
+    from contextlib import redirect_stdout
+    from datetime import datetime
+    mac = report["mac_discovery"]
+    with open(filename, "x", encoding="utf8", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+        with redirect_stdout(out):
+            print("XOVA   /   Local Mac report     " + datetime.now().astimezone().isoformat(timespec="seconds"))
+            _print(report)
+            print("\nAPP INVENTORY   /   Search with Command F")
+            print("A name match is a lead. Unclassified means the scanner cannot identify AI from this app's metadata.")
+            for app in sorted(mac["applications"], key=lambda a: a["app"].casefold()):
+                state = "running" if app["running"] else "present"
+                match = (app["match"] + " via " if app["match"] else "") + app["reason"]
+                print(f"{_c(app['app'])}  |  {state}  |  {match}" + ("" if app["metadata"] else "  |  name only"))
+            print("\nDETAILED COVERAGE")
+            for label in mac["checked"]:
+                print(f"  {label}" + (f" ({mac['records_checked'][label]} files)" if label in mac["records_checked"] else ""))
+            print("The list excludes other user accounts, inaccessible folders and some helpers. Unrecognized tools can be missed.")
+
+
 def _print(report):
     found, findings, act = report["found"], report["findings"], report.get("activity")
     show_status = any(f["status"] != "Not reviewed" for f in found)  # only meaningful with an approved list
@@ -41,38 +62,47 @@ def _print(report):
     def tag(status):
         return f"  [{status}]" if show_status else ""
     mac = report.get("mac_discovery")
-    if mac or not found:
-        names = sorted({s["tool"] for s in mac["signals"]}) if mac else []
-        print(f"xova-scan {report['version']}")
-        if names:
-            print("Mac evidence for: " + ", ".join(names))
-        print(f"Inventory matches: {len(found)}. Inventory and log rule findings: {len(findings)}.")
-        if mac:
-            print("Additional Mac evidence (separate from inventory)")
-            for item in mac["signals"]:
+    if mac:
+        apps = mac["applications"]
+        known = {row["match"] for row in apps if row["match"]}
+        active = {s["tool"] for s in mac["signals"] if s["source"].startswith("Running")}
+        possible = [row for row in apps if row["reason"].startswith("possible AI")]
+        print(f"xova-scan {report['version']}   |   Mac AI discovery")
+        print(f"Checked {len(apps)} app bundles and {mac['process_count']} running processes.")
+        if not known and not active:
+            print("No recognized AI app. Search the app inventory for any tool you expected.")
+        print(f"Read metadata for {sum(a['metadata'] for a in apps)} apps. Others had name checks only.")
+        if known:
+            print("App matches: " + ", ".join(sorted(known)))
+        if active:
+            print("Running now: " + ", ".join(sorted(active)))
+        if possible:
+            print("Check these names: " + ", ".join(_c(row["app"]) for row in possible[:10]))
+        if not (found or mac["signals"]):
+            print("Inconclusive. No recognized AI in the sources we could check.")
+        for item in mac["signals"]:
+            if not item["source"].startswith("Running"):
                 print(f"  {item['source']}: {item['tool']}")
-            if not mac["signals"]:
-                print("  No additional supported matches.")
-            for name in mac["broad_extension_access"]:
-                print(f"  Review {name}: manifest requests access across websites. Check site access in Extensions.")
-            print("Sources checked:")
-            for source in mac["checked"]:
-                total = mac["records_checked"].get(source)
-                suffix = f" ({total} files)" if total else ""
-                print(f"  {source}{suffix}")
+        for name in mac["broad_extension_access"]:
+            print(f"Review {name}: manifest requests access across websites. Check site access in Extensions.")
+        if mac["web_counts"]:
+            print("Browser coverage")
+            for source, count in sorted(mac["web_counts"].items()):
+                print(f"  {source}: {count} web addresses checked")
+        if mac["history_days"] is None:
+            print("History disabled.")
+        else:
+            print(f"Visits cover up to {mac['history_days']} days. Site storage can be older.")
+        if mac["coverage_notes"] or mac["incomplete"]:
+            print("Could not verify")
             for reason in mac["coverage_notes"]:
-                print(f"  ? {reason}")
-            if mac["coverage_notes"] or mac["incomplete"]:
-                print("Some sources were unavailable. Keep a supported browser open and review any macOS prompts.")
-            print("Site storage can predate this scan. Open tabs and visits alone do not prove use.")
-            if mac["incomplete"]:
-                print("Incomplete or blocked: " + ", ".join(mac["incomplete"]))
-            if mac["history_days"] is not None:
-                print(f"Visits cover up to {mac['history_days']} days. Visits do not prove AI use.")
-            else:
-                print("History disabled.")
-            print("Extension records may be inactive. Running programs may be idle.")
-        print("Coverage is partial. Unlisted sources are unverified. Zero matches does not mean zero AI.\n")
+                print(f"  {_c(reason)}")
+            for source in mac["incomplete"]:
+                if not any(note.startswith(source + ":") for note in mac["coverage_notes"]):
+                    print("  " + _c(source))
+        print("Coverage is partial. An installation, open tab or visit alone does not prove AI use.\n")
+    elif not found:
+        print(f"xova-scan {report['version']}: no supported inventory matches. Coverage is partial.")
     else:
         print(f"xova-scan {report['version']}: {_plural(len(found), 'AI item')} on this machine, "
               f"{_plural(len(findings), 'problem')}\n")
@@ -83,7 +113,7 @@ def _print(report):
             print(f"  - {cap}: {_c(', '.join(names))}")
         print()
 
-    if act:
+    if act and (not mac or act["sessions"] or act["secrets_in_logs"]):
         print(f"What your AI did in the last {act['days']} days ({_plural(act['sessions'], 'agent session')})")
         progs = ", ".join(f"{_c(k)} {v}" for k, v in act["top_programs"].items())
         print(f"  - ran {act['shell_commands']} shell commands" + (f" (most: {progs})" if progs else ""))
@@ -134,7 +164,8 @@ def _print(report):
             for f in items:
                 print(f"  - {_c(f['name'])}{tag(f['status'])}  {_c(f['where'])}")
         print()
-    print(f"All rule findings ({len(findings)})" if findings else "Rule findings: none")
+    if findings or not mac:
+        print(f"All rule findings ({len(findings)})" if findings else "Rule findings: none")
     by_rule = {}
     for f in findings:
         by_rule.setdefault(f["rule"], []).append(f)
@@ -248,6 +279,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     p.add_argument("--open-tabs", action="store_true",
                    help="with --mac-discovery, ask running supported browsers for tab URLs locally")
+    p.add_argument("--mac-report", metavar="FILE", help="save local app names and full report to a new text file")
     p.add_argument("--mac-discovery", action="store_true",
                    help="check Mac processes, browser extensions and recent site visits locally")
     p.add_argument("--no-activity", action="store_true", help="skip agent logs and browser history")
@@ -265,6 +297,8 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             print(f"xova-scan: bad rules file {a.rules}: {exc}", file=sys.stderr)
             return sys.exit(2)
+    if a.mac_report and (not a.mac_discovery or a.json):
+        p.error("--mac-report needs --mac-discovery in terminal mode")
     if a.open_tabs and (not a.mac_discovery or a.no_activity or Path(a.home) != Path.home()):
         p.error("--open-tabs needs --mac-discovery with activity and the current home")
     if a.mac_discovery:
@@ -299,6 +333,13 @@ def main(argv=None):
         global _HOME
         _HOME = str(Path(a.home))
         _print(report)
+        if a.mac_report:
+            try:
+                _save_mac_report(report, a.mac_report)
+                print("Full local app list: " + _c(a.mac_report))
+            except OSError:
+                print("Unable to create report. Choose a new writable filename.", file=sys.stderr)
+                return 1
     return 0
 
 

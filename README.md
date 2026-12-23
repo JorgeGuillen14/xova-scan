@@ -28,6 +28,15 @@ macOS versions supported by uv and its Python runtime. It requests the live
 tab check below. Decline macOS Automation access to skip that browser.
 To avoid tab access entirely, use the CLI without `--open-tabs`.
 
+The launcher opens a local text report. Use Command F to search the app
+inventory, including unclassified apps. The file is created with owner-only
+permissions in the current user's home folder. Treat it as private.
+The report includes app names and may include file paths. It reads app bundle
+metadata, including browser shortcut destinations and wrapped mobile apps.
+Matches are based on names and metadata, not a verified publisher identity.
+Spotlight supplements folder checks. Browser address counts are records read,
+not counts of conversations. Empty agent logs do not establish inactivity.
+
 ## Optional Mac discovery
 
 Run `xova-scan --mac-discovery --days 30` with the Mac user's permission.
@@ -37,7 +46,7 @@ history databases, Firefox extension records, bundled Safari extensions and Chro
 It also checks current user executable names via libproc and supported site storage folder names. Add `--no-activity`
 to skip history, site storage and agent logs. No administrator privileges are required.
 
-Only catalog labels and coverage are added to the terminal and JSON report.
+Mac discovery adds local application names, evidence and coverage to the report.
 No browser URLs, queries, profile names or process arguments are reported.
 These signals are separate from inventory, rules and team exports. Matching a
 site, process or extension name does not establish that someone sent a prompt.
@@ -77,7 +86,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.6.0: 9 AI items on this machine, 5 problems
+xova-scan 0.7.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase
@@ -192,7 +201,7 @@ python3 -m xova_scan.cli --no-activity    # skip agent logs entirely (faster)
 ## What it promises (and tests)
 
 - **Nothing leaves your machine.** It never opens a network connection.
-- **Default scans run no other programs.** Only explicit live tab checks use /usr/bin/osascript.
+- **Default scans run no other programs.** Mac discovery uses /usr/bin/mdfind and optional live tab checks use /usr/bin/osascript.
 - **Secret values are never read into the report.** Only the names of the variables that hold them. Anything shaped like a key is redacted, even inside names and paths.
 - **It never says a key file is safe.** Git ignore rules are too subtle to judge reliably, so it gives you the command to check instead.
 - **It won't crash or hang on odd files** (huge, binary, malformed, special files).

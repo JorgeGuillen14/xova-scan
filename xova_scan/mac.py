@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+from xml.parsers.expat import ExpatError
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -60,7 +61,7 @@ def site(url):
         host = host.partition(".")[2]
 
 
-def history(path, engine, days):
+def history(path, engine, days, totals=None, label=None):
     sql, offset, scale = QUERIES[engine]
     now = time.time()
     bounds = (int((now - days * 86400 + offset) * scale), int((now + offset) * scale))
@@ -71,7 +72,15 @@ def history(path, engine, days):
         deadline = time.monotonic() + 5
         db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
         db.text_factory = lambda b: b.decode("utf8", "replace")
-        return {label for (url,) in db.execute(sql, bounds) if (label := site(url))}
+        hits = set()
+        count = 0
+        for (url,) in db.execute(sql, bounds):
+            count += 1
+            if name := site(url):
+                hits.add(name)
+        if totals is not None:
+            totals[label] = totals.get(label, 0) + count
+        return hits
 
 
 def metadata(path, decoder=json.loads):
@@ -130,7 +139,7 @@ def executables():
     buf = ctypes.create_string_buffer(4096)
     for pid in ids[:size // ctypes.sizeof(ctypes.c_int)]:
         if pid > 0 and lib.proc_pidpath(pid, buf, len(buf)) > 0:
-            yield Path(os.fsdecode(buf.value)).name
+            yield os.fsdecode(buf.value)
 
 
 
@@ -140,7 +149,7 @@ BROWSERS = {"Safari": "Safari", "Google Chrome": "Chrome", "Google Chrome Beta":
             "Chromium": "Chromium", "Arc": "Arc", "Opera": "Opera"}
 
 
-def open_sites(executable):
+def open_sites(executable, totals=None):
     """One read-only query per running supported browser. Do not log output/errors."""
     if executable not in BROWSERS:
         raise ValueError
@@ -158,7 +167,11 @@ end tell'''
                             check=False)
     if result.returncode:
         raise OSError
-    return {name for url in result.stdout.decode("utf8", "replace").splitlines() if (name := site(url))}
+    urls = [u.strip() for u in result.stdout.decode("utf8", "replace").splitlines()
+            if u.strip().lower().startswith(("http://", "https://"))]
+    if totals is not None:
+        totals[BROWSERS[executable] + " open tabs"] = len(urls)
+    return {name for url in urls if (name := site(url))}
 
 
 def origin(folder, engine):
@@ -189,13 +202,16 @@ def extension_access(path):
     return label, bool(permissions.intersection({"<all_urls>", "*://*/*", "https://*/*", "http://*/*"}))
 
 
-def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False):
+def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False, rep=None):
     checks, gaps, hits = set(), set(), set()
     reasons, broad = set(), set()
     counts = {}
     running = set()
+    totals = {}
+    running_apps = set()
+    processes = 0
     support = home / "Library/Application Support"
-    errors = (OSError, ValueError, sqlite3.Error, RecursionError, OverflowError)
+    errors = (OSError, ValueError, sqlite3.Error, RecursionError, OverflowError, plistlib.InvalidFileException, ExpatError, TypeError)
 
     def dirs(root, label):
         try:
@@ -223,7 +239,13 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False)
             if isinstance(exc, PermissionError):
                 reasons.add(label + ": access denied")
             elif isinstance(exc, sqlite3.OperationalError):
-                reasons.add(label + ": database unavailable or busy")
+                code = getattr(exc, "sqlite_errorcode", 0) or 0
+                if code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    reasons.add(label + ": locked. Quit the browser with Command Q and rerun.")
+                elif code & 255 in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY):
+                    reasons.add(label + ": cannot open for reading. Browser history was not verified.")
+                else:
+                    reasons.add(label + ": query failed (" + getattr(exc, "sqlite_errorname", "SQLite") + ")")
             else:
                 reasons.add(label + ": unreadable record")
 
@@ -255,8 +277,8 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False)
             filename = {"Firefox": "places.sqlite", "Chromium": "History", "Safari": "History.db"}[engine]
             label = browser + " site visits"
             before = counts.get(label, 0)
-            inspect(root / filename, label, lambda p: history(p, engine, days))
-            if before == counts.get(label, 0) and label not in gaps:
+            inspect(root / filename, label, lambda p: history(p, engine, days, totals, label))
+            if before == counts.get(label, 0) and label not in gaps and root.is_dir():
                 reasons.add(browser + ": history missing in at least one profile")
             storage = {"Chromium": "IndexedDB", "Firefox": "storage/default",
                        "Safari": "Databases/IndexedDB"}[engine]
@@ -310,7 +332,13 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False)
         names.update({"ollama": "Ollama", "llama-server": "llama.cpp", "codex": "Codex",
                       "claude": "Claude", "grok": "Grok", "lmstudio": "LM Studio"})
         try:
-            for name in executables():
+            for executable in executables():
+                processes += 1
+                path = Path(executable)
+                name = path.name
+                bundle = next((p for p in reversed(path.parents) if p.suffix.lower() == ".app"), None)
+                if bundle is not None and bundle.is_absolute():
+                    running_apps.add(bundle)
                 if name in BROWSERS or name == "firefox":
                     running.add(name)
                 if name.casefold() in names:
@@ -325,7 +353,7 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False)
                 continue
             label = BROWSERS[executable] + " open tabs"
             try:
-                hits.update((label, n) for n in open_sites(executable))
+                hits.update((label, n) for n in open_sites(executable, totals))
                 checks.add(label)
             except (OSError, subprocess.TimeoutExpired):
                 gaps.add(label)
@@ -334,7 +362,33 @@ def discover(home, apps, days, include_history, live, apps_dir=None, tabs=False)
             reasons.add("No supported running browser available for open tabs")
     if include_history and not any(k.endswith(" site visits") for k in checks):
         reasons.add("No browser history could be checked")
-    return {"coverage_notes": sorted(reasons), "records_checked": dict(sorted(counts.items())),
+    from .bundles import inventory, identify
+    if include_history:
+        for place in (home / "Desktop", home / "Applications"):
+            if place.is_symlink():
+                continue
+            try:
+                for shortcut in place.glob("*.webloc"):
+                    try:
+                        if name := site(metadata(shortcut, plistlib.loads).get("URL")):
+                            hits.add(("Web shortcut, use unverified", name))
+                    except errors:
+                        gaps.add("Web shortcuts")
+            except OSError:
+                gaps.add("Web shortcuts")
+    rows = inventory(home, apps_dir, apps, live and rep is not None, running_apps, getattr(rep, "app_paths", ()), reasons)
+    for path, row in rows:
+        if row["match"]:
+            if rep is not None:
+                rep.add("ai_app", row["match"], str(path))
+            if row["running"]:
+                hits.add(("Running app bundle", row["match"]))
+    catalog = {a.casefold(): a for a in apps}
+    for folder in dirs(support, "App support folders"):
+        if tool := identify(folder.name, catalog):
+            hits.add(("App support folder, possibly residual", tool))
+    return {"applications": [row for _, row in rows], "process_count": processes, "web_counts": totals,
+            "coverage_notes": sorted(reasons), "records_checked": dict(sorted(counts.items())),
             "broad_extension_access": sorted(broad),
             "signals": [{"source": s, "tool": n} for s, n in sorted(hits)],
             "checked": sorted(checks), "incomplete": sorted(gaps), "history_days": days if include_history else None}
