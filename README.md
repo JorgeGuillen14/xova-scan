@@ -13,6 +13,21 @@ It works on **macOS, Windows and Linux**, needs only **Python 3.11+**, and has *
 
 ---
 
+## Mac quick start
+
+With the Mac owner's permission, keep the browser open and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JorgeGuillen14/xova-scan/master/mac.sh | /bin/bash
+```
+
+Review [the launcher](mac.sh) before running. It downloads a pinned scanner
+snapshot and a temporary Python 3.12 runtime via uv. Internet access is needed
+for setup. No Git, Homebrew or administrator access is required. It runs on
+macOS versions supported by uv and its Python runtime. It requests the live
+tab check below. Decline macOS Automation access to skip that browser.
+To avoid tab access entirely, use the CLI without `--open-tabs`.
+
 ## Optional Mac discovery
 
 Run `xova-scan --mac-discovery --days 30` with the Mac user's permission.
