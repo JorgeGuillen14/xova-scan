@@ -8,11 +8,8 @@ another program (not even git). The separate, opt-in Presence client contacts it
 import json
 import os
 import platform
-import shutil
 import re
-import shlex
 import stat
-import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -356,10 +353,11 @@ class _Report:
 
 
 def _scan_mcp_file(client, path, rep):
+    import tomllib
     try:
         text = _read(path)
         data = tomllib.loads(text) if path.suffix == ".toml" else json.loads(text)
-    except (_Unreadable, ValueError, RecursionError, tomllib.TOMLDecodeError):
+    except (_Unreadable, ValueError, RecursionError):
         rep.unreadable.append(f"{client}: {path}")
         return
     where = f"{client} ({path})"
@@ -448,6 +446,7 @@ def _scan_apps(apps_dir: Path, rep, home: Path, system: str):
 
 def _scan_clis(rep):
     """AI command-line tools on PATH. shutil.which only checks files; nothing is run."""
+    import shutil
     for name in AI_CLIS:
         path = shutil.which(name)
         if path:
@@ -505,6 +504,7 @@ def _dependencies(path: Path, text: str, *, load_json=json.loads, incomplete=Non
             deps += list(block)
         return deps
     if path.name == "pyproject.toml":
+        import tomllib
         data = tomllib.loads(text)
         project = table(data, "project")
         if not isinstance(data.get("project", {}), dict):
@@ -574,7 +574,7 @@ def _scan_projects(roots, rep, home_sources=frozenset(), home_dir=None):
                 if f in ("package.json", "pyproject.toml") or (f.startswith("requirements") and f.endswith(".txt")):
                     try:
                         deps = _deps_from(p)
-                    except (_Unreadable, ValueError, TypeError, AttributeError, RecursionError, tomllib.TOMLDecodeError):
+                    except (_Unreadable, ValueError, TypeError, AttributeError, RecursionError):
                         rep.unreadable.append(str(p))
                         continue
                     for dep in deps:
@@ -605,6 +605,7 @@ def _scan_projects(roots, rep, home_sources=frozenset(), home_dir=None):
 
 def _posture(home: Path, rep):
     """Agents set to act without asking: Claude Code bypass/allow-all, Codex never-ask with full disk access."""
+    import tomllib
     for path in (home / ".claude/settings.json", home / ".claude/settings.local.json"):
         try:
             data = json.loads(_read(path)) if path.exists() else {}
@@ -620,7 +621,7 @@ def _posture(home: Path, rep):
     codex = home / ".codex/config.toml"
     try:
         data = tomllib.loads(_read(codex)) if codex.exists() else {}
-    except (_Unreadable, ValueError, RecursionError, tomllib.TOMLDecodeError):
+    except (_Unreadable, ValueError, RecursionError):
         rep.unreadable.append(str(codex))
         data = {}
     if data.get("approval_policy") == "never" and data.get("sandbox_mode") == "danger-full-access":
@@ -631,6 +632,7 @@ def _posture(home: Path, rep):
 
 def _shell_path(path: str, home) -> str:
     """A paste-safe shell path: "$HOME"/'rest' under the home folder (same on every machine), else fully quoted."""
+    import shlex
     if home:
         try:
             rel = Path(path).relative_to(home)

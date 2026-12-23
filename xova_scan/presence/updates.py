@@ -3,14 +3,11 @@
 import json
 import os
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 import sys
 
 from . import __version__, transport
 from .vault import safe_location
-from .release import MAX_WHEEL, inspect_release, verify_wheel, version
 from .wire import HASH, decode, fields, integer, matching, require
 
 BOOT = ("import sys; sys.path.insert(0,sys.argv.pop(1)); "
@@ -49,6 +46,8 @@ def configure(vault, trusted, origin=None, *, automatic=False):
 
 
 def stage(vault, manifest, raw):
+    import tempfile
+    from .release import inspect_release, verify_wheel, version
     msg = inspect_release(manifest, vault.get("release_key"))
     prior = vault.get("release")
     previous = inspect_release(prior, vault.get("release_key"), current=False)["version"] if prior else __version__
@@ -102,6 +101,7 @@ def _download(origin, name, limit):
 
 
 def fetch(vault, *, automatic=False):
+    from .release import inspect_release
     origin = vault.get("channel")
     require(not automatic or vault.get("automatic_updates"), "Automatic updates disabled")
     require(origin, "Configure the organization's update origin first")
@@ -127,6 +127,7 @@ def launcher(vault, args, *, mcp=False):
     if not manifest:
         require(not vault.get("release_serial"), "Missing installed release")
         return None
+    from .release import inspect_release, verify_wheel
     msg = inspect_release(manifest, vault.get("release_key"), current=False)
     require(msg["serial"] == vault.get("release_serial"), "Installed release changed")
     path = vault.root / "releases" / (msg["sha256"] + ".whl")
@@ -138,5 +139,6 @@ def launcher(vault, args, *, mcp=False):
 
 def launch(args):
     if os.name == "nt":
+        import subprocess
         return subprocess.call(args, shell=False)
     os.execv(args[0], args)

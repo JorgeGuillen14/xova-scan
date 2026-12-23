@@ -34,7 +34,7 @@ class DiscoveryTests(PresenceCase):
         (self.work / "private/requirements.txt").write_text("langchain==0.5")
         (self.work / ".env").write_text("SECRET=" + secret)
         with patch.object(discover, "_scan_apps", side_effect=AssertionError), \
-                patch.object(discover.shutil, "which", side_effect=AssertionError):
+                patch("shutil.which", side_effect=AssertionError):
             assert self.client.cycle()
         body = self.registry.events[-1]["payload"]
         self.assertFalse(body["partial"])
@@ -70,7 +70,7 @@ class DiscoveryTests(PresenceCase):
             report.add("ai_app", "private-other-name", "/personal/path")
 
         with patch.object(discover, "_scan_apps", side_effect=inventory), \
-                patch.object(discover.shutil, "which", side_effect=lambda name, path: Path(name).name == "codex"):
+                patch("shutil.which", side_effect=lambda name, path: Path(name).name == "codex"):
             data = discover.discover(self.client.scope, "managed")
         assert data["items"] == [{"kind": "ai_app", "name": "Claude", "package": ""},
                                  {"kind": "ai_cli", "name": "codex", "package": ""}]

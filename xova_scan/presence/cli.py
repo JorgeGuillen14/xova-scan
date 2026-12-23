@@ -1,7 +1,6 @@
 """Enroll one approved work repository, run the reporting service and inspect local activity."""
 
 import argparse
-import getpass
 import json
 import platform
 import random
@@ -98,6 +97,7 @@ def _enroll(args, directory):
         token = sys.stdin.buffer.readline(184).decode("ascii").rstrip("\r\n")
     else:
         require(sys.stdin.isatty(), "Use an interactive prompt or --token-stdin")
+        import getpass
         token = getpass.getpass("One-time invitation: ")
     _, registry_key = invitation(args.origin, token, args.repo, args.accept_scope)
     root_info(args.work, directory.resolve(), github_repo=args.repo if args.check_github_origin else None)
@@ -194,7 +194,7 @@ def _tool(args, client, content):
 def _execute(args, argv, updated):
     if args.command == "privacy":
         return _result({"classes": NOTICE, "notice": PRIVACY, "optional_github_check": GITHUB_NOTICE})
-    from . import services, updates
+    from . import updates
     from .client import Client
     from .scope import MAX_FILE
     from .vault import Vault, state_directory
@@ -251,6 +251,7 @@ def _execute(args, argv, updated):
                 result = Gateway(client).trial()
                 return _result(result, 0 if result["result"] == "passed" else 1)
             elif command == "integration-settings":
+                from . import services
                 client.scope.check()
                 if args.include_guard:
                     client.poll()
@@ -267,8 +268,9 @@ def _execute(args, argv, updated):
             elif command == "channel":
                 updates.configure(vault, args.trusted_key, args.origin, automatic=args.auto)
             elif command == "update":
+                from .release import MAX_WHEEL
                 require(args.manifest and args.wheel and args.manifest.stat().st_size <= 8192
-                        and args.wheel.stat().st_size <= updates.MAX_WHEEL, "Supply the signed manifest and wheel")
+                        and args.wheel.stat().st_size <= MAX_WHEEL, "Supply the signed manifest and wheel")
                 version = updates.stage(vault, json.loads(args.manifest.read_bytes()), args.wheel.read_bytes())
                 return _result({"verified": version, "effective": "next launch"})
             else:

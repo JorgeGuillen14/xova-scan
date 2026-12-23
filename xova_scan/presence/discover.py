@@ -3,8 +3,7 @@
 import json
 import os
 import platform
-import shutil
-from importlib.resources import files
+from functools import cache
 from pathlib import Path
 
 from .. import (MAX_BYTES, _command_target, _dependencies, _keyish, _package, _scan_apps,
@@ -12,10 +11,16 @@ from .. import (MAX_BYTES, _command_target, _dependencies, _keyish, _package, _s
 from . import GUARD_MATCHER
 from .wire import digest, require
 
-IDENTIFIERS = json.loads(files(__package__).joinpath("identifiers.json").read_text(encoding="utf-8"))
 MANIFESTS = ("package.json", "requirements.txt", "pyproject.toml")
 CONFIGS = (".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".cursor/mcp.json",
            ".vscode/mcp.json")
+
+
+@cache
+def identifiers():
+    """Load the packaged vocabulary only for a discovery that needs it, including zip-based updates."""
+    from pkgutil import get_data
+    return json.loads(get_data(__package__, "identifiers.json"))
 
 
 def changes(scope):
@@ -38,7 +43,7 @@ class Findings:
         self.models = set()
 
     def add(self, kind, name, where=None, *, package=""):
-        if name in IDENTIFIERS[kind] and len(self.items) < 150:
+        if name in identifiers()[kind] and len(self.items) < 150:
             self.items.add((kind, name, package))
         elif len(self.items) >= 150:
             self.summary["partial"] = True
@@ -111,7 +116,7 @@ class Findings:
             plain = not remote and type(cmd) is str and len(cmd.split()) == 1 and "envFile" not in server
             package = _package(program, args, server.get("env")) if plain else None
             # Never send user-selected names, arguments, server URLs or private package names.
-            self.add("mcp_server", "MCP server", package=package if package in IDENTIFIERS["packages"] else "")
+            self.add("mcp_server", "MCP server", package=package if package in identifiers()["packages"] else "")
 
     def result(self):
         return {**self.summary, "models": sorted(self.models),
@@ -136,6 +141,7 @@ def discover(scope, ownership):
     require(ownership in ("managed", "byod"), "No scanning in limited mode")
     report = Findings()
     if ownership == "managed":
+        import shutil
         try:
             _scan_apps(Path("/Applications"), report, Path.home(), platform.system())
             # The same installation directories are checked during manual and background sync.
@@ -147,7 +153,7 @@ def discover(scope, ownership):
                 folders = [Path.home() / ".local/bin", Path.home() / ".npm-global/bin", Path.home() / ".cargo/bin",
                            Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
             search = os.pathsep.join(map(str, folders))
-            for name in IDENTIFIERS["ai_cli"]:
+            for name in identifiers()["ai_cli"]:
                 # Some Windows runtimes prepend the process working directory
                 # for bare commands. Probe only the named installation paths.
                 found = (any(shutil.which(str(folder / name), path=search) for folder in folders)
