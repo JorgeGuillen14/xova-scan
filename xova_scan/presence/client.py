@@ -358,8 +358,11 @@ class Client:
             if not head:
                 break
             if head["observed"] < now() - MAX_AGE + 300:
-                head = {"seq": head["seq"], "type": "loss", "policy": self.vault.get("version"), "observed": now(),
-                        "payload": {"count": 1, "reason": "expired"}}
+                # Refresh the reporting time of a delayed loss notice without
+                # collapsing the underlying count or changing its cause.
+                gap = head["payload"] if head["type"] == "loss" else {"count": 1, "reason": "expired"}
+                head = {"seq": head["seq"], "type": "loss", "policy": self.vault.get("version"),
+                        "observed": now(), "payload": gap}
                 self.vault.replace(head)
             try:
                 reply = self.exchange("event", head)

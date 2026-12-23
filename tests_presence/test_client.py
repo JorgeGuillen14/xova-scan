@@ -238,6 +238,19 @@ class ClientTests(PresenceCase):
         self.assertNotIn(b"private metadata", self.vault.path.read_bytes())
         self.assertEqual(self.vault.pending()[0], 0)
 
+    def test_an_expiring_loss_notice_keeps_the_original_count_and_cause(self):
+        self.admit()
+        original = {"count": 17, "reason": "queue_full"}
+        with self.vault.transaction():
+            self.client.event("loss", original, at=now() - 2 * client.MAX_AGE)
+        self.client.drain()
+        self.assertEqual(len(self.registry.events), 1)
+        notice = self.registry.events[0]
+        self.assertEqual(notice["payload"], original)
+        self.assertEqual(notice["seq"], 1)
+        self.assertGreater(notice["observed"], now() - 300)
+        self.assertEqual(self.vault.check_queue(), 0)
+
     def test_no_cursor_jump_on_ambiguous_evidence(self):
         self.admit()
         with self.vault.transaction():
