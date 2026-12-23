@@ -2,7 +2,7 @@
 
 Runs locally. Never opens a network connection. Never reads, stores or prints a
 secret's value: only the name of the variable or config key that holds it. MCP
-commands and URLs are reduced to the program name or scheme://host. Only the explicit open-tabs option invokes macOS osascript.
+commands and URLs are reduced to the program name or scheme://host. Mac discovery uses Spotlight and optional tab checks via osascript.
 """
 import json
 import os
@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 NOTE = ("Local scan only. Nothing left this machine. Secret values were never read into the report. "
         "Finding nothing does not prove there is no AI here.")
@@ -509,6 +509,11 @@ def _scan_projects(roots, rep, home_sources=frozenset(), home_dir=None):
         root_depth = len(root.parts)
         for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: rep.unreadable.append(str(e.filename))):
             d = Path(dirpath)
+            if hasattr(rep, "app_paths"):
+                for n in dirnames:
+                    if n.lower().endswith(".app"):
+                        rep.app_paths.add(d / n)
+                dirnames[:] = [n for n in dirnames if not n.lower().endswith(".app")]
             dirnames[:] = sorted(n for n in dirnames if n not in SKIP_DIRS
                                  and (not n.startswith(".") or n in HIDDEN_ALLOWED)
                                  and not (n == "extensions" and d.name.startswith("."))  # editor extension bundles
@@ -657,6 +662,8 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
     _scan_apps(Path(apps_dir), rep, home, system)
     _scan_clis(rep)
     _scan_cloud(home, rep)
+    if mac_discovery:
+        rep.app_paths = set()
     _scan_projects(roots, rep, {p for _, p in sources}, home)
     _posture(home, rep)
     act = None
@@ -664,6 +671,13 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
         from .activity import activity
         act = activity(home, TOKEN_SHAPE, days=days, unreadable=rep.unreadable,
                        desktop_logs=claude_desktop_logs(home, system))
+    extra = {}
+    if mac_discovery:
+        if system != "Darwin":
+            raise ValueError("Mac discovery requires macOS")
+        from .mac import discover
+        extra["mac_discovery"] = discover(home.absolute(), AI_APPS, days, with_activity,
+                                           platform.system() == "Darwin" and home == Path.home(), Path(apps_dir), tabs=open_tabs and with_activity, rep=rep)
     findings = _check(rep, rules)
     if act and act["secrets_in_logs"]:
         files = act["secret_log_files"] = [_safe_path(f) for f in act["secret_log_files"]]
@@ -678,13 +692,6 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
     rep.found.sort(key=lambda f: (kinds.index(f["kind"]) if f["kind"] in kinds else 99, f["name"], f["where"]))
     findings.sort(key=lambda f: (f["rule"], f["subject"], f.get("where", "")))
     rep.unreadable = sorted({_safe_path(u) for u in rep.unreadable})
-    extra = {}
-    if mac_discovery:
-        if system != "Darwin":
-            raise ValueError("Mac discovery requires macOS")
-        from .mac import discover
-        extra["mac_discovery"] = discover(home.absolute(), AI_APPS, days, with_activity,
-                                           platform.system() == "Darwin" and home == Path.home(), Path(apps_dir), tabs=open_tabs and with_activity)
     return {**extra, "tool": "xova-scan", "version": __version__, "note": NOTE, "found": rep.found,
             "reach": {k: sorted(v) for k, v in sorted(rep.reach.items())},
             "activity": act, "findings": findings, "unreadable": rep.unreadable, "roots": [str(r) for r in roots]}
