@@ -38,7 +38,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.5.0: 9 AI items on this machine, 5 problems
+xova-scan 0.6.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase
