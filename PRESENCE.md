@@ -99,11 +99,11 @@ xova-presence disconnect                 # Takes XOVA's parts out again
 | Codex | A marked section at the top of `AGENTS.md` | `.codex/hooks.json`. Codex asks the person to trust it once. |
 | Cursor | `.cursor/rules/xova.mdc` | `.cursor/hooks.json` |
 
-The background service puts these parts back when they are changed or removed, and tells the organization which tool was affected. It never sends the files or their text. `connect` also shows lines in the person's own instruction files that may work against the rules. Only that person sees them. Offboarding takes XOVA's parts out.
+The background service puts these parts back when they are changed or removed, and tells the organization which tool was affected. It never sends the files or their text. `connect` also shows lines in the person's own instruction files that may work against the rules. Only that person sees them. Offboarding takes XOVA's parts out. If the folder is out of reach at that moment, XOVA tries again when it is back. When a file named `xova.md` or `xova.mdc` was already there, XOVA leaves it alone and reports that it could not add the rules.
 
 XOVA reads a command to name the kind of work. It treats a command as routine only when it recognizes every part. Anything else counts as unknown. Erasing work and turning protection off are always blocked. This reader is not a sandbox. A project's own tests and scripts can still do whatever the project says.
 
-A permission to push covers the commits that were there when it was requested. A new commit needs a new permission. It does not pin files that another command uploads.
+A permission to push covers one repository, the commits that were there when it was requested and the places they go. Anything new needs a new permission. A push must be a command of its own, run from that repository's folder. The permission does not pin files that another command uploads.
 
 **Before an AI says it is finished.** When project files changed, XOVA looks for a test command that passed on the files as they are now. Without one it sends the AI back, at most twice, then hands the decision to the person and keeps the record. A test run counts only when it decides the result alone, so a run behind a pipe or in the background does not count. In Codex, end the test command with `&& echo xova-tests-passed`, because Codex does not report failures. XOVA cannot judge whether the tests are good or cover the change. It needs a Git project. Notes ending in `.md` or `.rst` need no tests.
 
