@@ -51,7 +51,10 @@ def _files(root, depth=0):
             path = os.path.join(os.fsencode(root), name)
             info = os.lstat(path)
             if stat.S_ISDIR(info.st_mode) and depth < 3:  # A project inside this one. Git lists only its folder.
-                state = _files(Path(os.fsdecode(path)), depth + 1) or "folder"
+                try:
+                    state = _files(Path(os.fsdecode(path)), depth + 1) or "folder"
+                except subprocess.SubprocessError:
+                    state = f"broken {info.st_mtime_ns}"
             else:
                 state = f"{info.st_mode} " + _content(path, info)
         except (FileNotFoundError, NotADirectoryError):
@@ -122,7 +125,7 @@ def stop(client, tool, point, data):
         return {}
     row = {**row, "back": row["back"] if again else 0, "last": now}
     if not proved and row["back"] >= SENT_BACK:
-        return {"systemMessage": "XOVA: this work ended without passing tests on the current files."}
+        return {"systemMessage": "XOVA: this work ended without a passing test run that XOVA could count for the current files."}
     result = Gateway(client, tool=tool, point=point, session=data["session_id"]).dispatch(
         "execute", "", extra=now, kinds={now[0]}, zone="work")
     blocked = result.get("reason") == "kind_finish" and result["status"] == "blocked"

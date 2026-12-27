@@ -85,7 +85,7 @@ def _work(tool, name, values, cwd, scope):
         return ("execute", "", {"danger"}, zone) if removes else ("create" if creates else "edit", "", {"write"}, zone)
     if name in ("Glob", "Grep"):
         path, wanted = values.get("path"), values.get("pattern") if name == "Glob" else ""
-        if type(wanted) is not str or wanted.startswith(("/", "~", "\\")) and not wanted.startswith(root + "/") or ".." in re.split(r"[\\/]", wanted):
+        if type(wanted) is not str or re.search(r"(?:^|[{,])\s*[/~\\]", wanted.removeprefix(root + "/")) or ".." in re.split(r"[\\/{},]", wanted):
             return "read", "", {"look"}, "outside"
         return "read", "", {"look"}, "work" if path is None or type(path) is str and inside(path, cwd, root) else "outside"
     action = MAPPING.get(name, "unknown")

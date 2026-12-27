@@ -1,5 +1,6 @@
 """What XOVA understands about a command, and what it never calls harmless."""
 
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,7 +68,8 @@ class CommandTests(unittest.TestCase):
                 self.assertTrue(self.kinds(command) - {"look", "check", "save"}, self.kinds(command))
         for command in ("git restore --staged -W a.py", "git restore --staged --worktree a.py", "git restore -SW a.py"):
             self.assertEqual(self.kinds(command), {"danger"}, command)
-        for command in ("pytest -p no:cacheprovider tests/test_a.py::test_b", f"pytest {self.root}/tests", "go test ./...", "go test ./a/... -run X",
+        root = str(self.root)
+        for command in ("pytest -p no:cacheprovider tests/test_a.py::test_b", f"pytest {shlex.quote(root)}/tests", "go test ./...", "go test ./a/... -run X",
                         "make lint test", "mvn -q -DskipITs verify", "./gradlew :app:test", "tox -e py312,lint", "nox -s tests-3.12", "npm run test:e2e",
                         "eslint --fix src", "prettier --write .", "cargo test --all-features", "ruff check --config pyproject.toml ."):
             self.assertEqual(self.kinds(command), {"check"}, command)
@@ -127,6 +129,15 @@ class CommandTests(unittest.TestCase):
                         "gradle test --test-dry-run", "exit 0 && pytest", "alias pytest=true && pytest", "PATH=x && pytest", "source x && pytest", "jest -u",
                         "pytest && eslint -o a.py src", "pytest && ruff check -o a.py .", "pytest && ruff --quiet format", "pytest && flake8 --output-file=a.py"):
             self.assertFalse(tested(command, root=str(self.root)), command)
+        (self.root / ".venv/bin").mkdir(parents=True)
+        for command in ("npm test -v", "npm run test -v", "yarn test -h", "dotnet test --no-build", "vitest --reporter verbose list", "source /tmp/.venv/bin/activate && pytest",
+                        "source x/activate && pytest", "pytest --cov-report=html:src", "jest --watchAll"):
+            self.assertFalse(tested(command, root=str(self.root)), command)
+        for command in ("pytest -p no:cacheprovider -q", "pytest --cov=src --cov-report=term-missing", "pytest --cov src --cov-report xml", "source .venv/bin/activate && pytest",
+                        ". .venv/bin/activate && pytest -q", "go test -coverprofile=c.out ./...", "dotnet build && dotnet test --no-build", "npm test -- -v",
+                        "cargo test foo -- --exact", "jest --no-coverage", "yarn test --watch=false", "npm test -- --grep foo"):
+            self.assertTrue(tested(command, root=str(self.root)), command)
+            self.assertLessEqual(self.kinds(command), {"check"}, command)
         for command in ("npm ci && npm test", "vitest run", "tox -e py312", "pytest -q && ruff check . && mypy src"):
             self.assertTrue(tested(command, root=str(self.root)), command)
 
@@ -136,7 +147,7 @@ class CommandTests(unittest.TestCase):
         for command in ("cd /tmp && pytest", "cd .. && pytest", "pytest /tmp/other", "python3 -m pytest /tmp/other", "uv run pytest ../x", "make test -f /tmp/m",
                         "mvn test -DskipTests", "mvn verify -Dmaven.test.failure.ignore", "gradle build test -x test", "./gradlew test --continue"):
             self.assertFalse(tested(command, root=root), command)
-        for command in (f"cd {root} && pytest", "cd app && npm test", f"pytest {root}/tests", "pytest"):
+        for command in (f"cd {shlex.quote(root)} && pytest", "cd app && npm test", f"pytest {shlex.quote(root)}/tests", "pytest"):
             self.assertTrue(tested(command, root=root), command)
 
     def test_anything_not_fully_understood_goes_to_a_person(self):

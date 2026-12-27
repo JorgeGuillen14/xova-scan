@@ -147,6 +147,12 @@ class ConnectTests(ConnectCase):
         cursor = self.text(".cursor/rules/xova.mdc")
         assert cursor.startswith(connect.CURSOR_HEAD) and "My own cursor words" in cursor and RULE["text"] in cursor
         self.assertEqual(connect.refresh(self.client)["claude-code"]["rules"], "current")
+        (self.work / name).write_bytes(self.text(name).replace(connect.START + "\n", "").replace("\n", "\r\n").encode())
+        connect.refresh(self.client)
+        self.assertEqual(self.text(name).count(RULE["text"]), 1)
+        (self.work / name).write_text(self.text(name).replace(connect.START + "\n", ""))
+        connect.disconnect(self.client)
+        assert "MY EXTRA LINE" in self.text(name) and RULE["text"] not in self.text(name)
 
     def test_a_persons_own_hook_never_looks_like_a_change_by_someone(self):
         for name in (".claude/settings.local.json", ".codex/hooks.json"):
@@ -364,7 +370,8 @@ class ToolTests(ConnectCase):
 
     def test_searches_helpers_web_and_connected_tools(self):
         for name, values, expected in (("Grep", {"pattern": "/x/.."}, "allow"), ("Glob", {"pattern": "/etc/**"}, "deny"),
-                                       ("Glob", {"pattern": "../../**/*.pem"}, "deny"), ("Glob", {"pattern": f"{self.work}/**/*.py"}, "allow"), ("Glob", {"pattern": "*.py", "path": "../"}, "deny"),
+                                       ("Glob", {"pattern": "../../**/*.pem"}, "deny"), ("Glob", {"pattern": "{/etc,src}/**"}, "deny"),
+                                       ("Glob", {"pattern": "{..,src}/*"}, "deny"), ("Glob", {"pattern": "src/{a,b}/*.py"}, "allow"), ("Glob", {"pattern": f"{self.work}/**/*.py"}, "allow"), ("Glob", {"pattern": "*.py", "path": "../"}, "deny"),
                                        ("Task", {}, "allow"), ("WebFetch", {"url": "x"}, "ask"), ("mcp__mail__send", {}, "ask"),
                                        ("Surprise", {}, "ask"), ("PowerShell", {"command": "ls"}, "ask"),
                                        ("PowerShell", {"command": "rm -rf ."}, "deny")):

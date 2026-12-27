@@ -27,7 +27,7 @@ MESSAGES = {
     "stale_policy": "The policy changed. Refresh before trying again.",
     "unknown_approval": "This approval cannot be applied. Request a new review.",
     "kind_danger": "This would erase work or turn a protection off. Your work policy always blocks it. Choose a safer way.",
-    "kind_finish": "Project files changed and no passing test run covers them. Run the project's tests on their own, without a pipe, and fix what fails. If you cannot, tell the person why.",
+    "kind_finish": "Project files changed and no passing test run covers them. Run the project's tests on their own, without a pipe, and fix what fails. Keep the test command simple, because XOVA counts a run only when it knows every option. If you cannot, tell the person why.",
     "pilot_boundary": "This integration requires an approved policy before it can access files.",
 }
 

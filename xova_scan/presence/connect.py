@@ -151,12 +151,14 @@ def _rules(root, tool, body, mine=None):
             return "blocked"
         if not after:
             after = None
-    elif before is not None and START not in before and not (body and mine is not None):
+    elif before is not None and START not in before and mine is None:
         return "blocked" if body else "off"  # Someone else's file has this name. XOVA leaves it alone.
     else:
         before_text = before or ""
         if START not in before_text:
             # XOVA's own file, new or changed by someone. Take out what is left of XOVA's part and keep every other word.
+            if "\r\n" in before_text and mine and mine not in before_text:
+                mine = mine.replace("\n", "\r\n")
             before_text = before_text.replace(mine or END, "", 1).replace(END + "\n", "").replace(END, "").removeprefix(CURSOR_HEAD)
             if tool == "cursor" and body:
                 before_text = CURSOR_HEAD + before_text
@@ -310,7 +312,8 @@ def disconnect(client, tools=None):
         try:
             require(folder and stat.S_ISDIR(Path(folder).lstat().st_mode), "The work folder is out of reach")
             root = Path(folder)
-            result[tool] = {"checks": _hook(root, tool, {}), "rules": "off" if _rules(root, tool, None) != "blocked" else "blocked"}
+            result[tool] = {"checks": _hook(root, tool, {}), "rules": "off" if _rules(root, tool, None, mine=(vault.get("tools_seen", {}).get(tool, [])[2:] or [None])[0]) != "blocked"
+                            else "blocked"}
         except (OSError, ValueError):
             result[tool] = {"checks": "blocked", "rules": "blocked"}
     kept = [tool for tool in chosen if tool not in result or "blocked" in result[tool].values()]

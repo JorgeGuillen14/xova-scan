@@ -197,9 +197,6 @@ def inside(value, cwd, root):
 def _checking(program, args, cwd, root):
     """A checking tool that stays in the work folder and does nothing but check, as far as its command line says."""
     values = [a for a in args if not a.startswith("-")]
-    if program == "pytest":
-        # "-p no:NAME" only leaves a plugin out. Any other -p loads a module by name.
-        args = [a for n, a in enumerate(args) if not (a == "-p" and args[n + 1:n + 2] and args[n + 1].startswith("no:"))]
     if not understood(program, args):
         return False
     # The shell can fill in a pattern such as .cl*/settings*.
@@ -217,7 +214,7 @@ def _checking(program, args, cwd, root):
                 return False
         except (OSError, RuntimeError, ValueError):
             return False
-    if program == "vitest" and values[:1] and values[0] in ("list", "init", "bench", "dev", "watch", "related"):
+    if program == "vitest" and {"list", "init", "bench", "dev", "watch", "related"} & set(values):
         return False
     if program == "swift" and "list" in values or program == "tox" and values[:1] and values[0] not in ("run", "r", "p", "run-parallel") and (
             args[0] == values[0]):
@@ -336,6 +333,14 @@ def _look(program, args, cwd, root):
     return (all(re.fullmatch(r"-[A-Za-z0-9]{1,6}", f) for f in flags) and all(inside(v, cwd, root) for v in values))
 
 
+def _own_environment(path, cwd, root):
+    try:
+        found = (Path(cwd) / path).resolve()
+        return bool(re.fullmatch(r"\.?venv/bin/activate", "/".join(found.parts[-3:]))) and found.is_relative_to(Path(root).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _one(words, cwd, root, depth):
     """Every kind of work that one program and its options amount to."""
     kinds = set()
@@ -356,6 +361,8 @@ def _one(words, cwd, root, depth):
         return kinds | {"other"} | (_one(rest, cwd, root, depth) if rest else set())
     if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:] and not args[1].startswith("-"):
         return kinds | _one(args[1:], cwd, root, depth)
+    if program in ("source", ".") and len(args) == 1 and _own_environment(args[0], cwd, root):
+        return kinds | {"check"}  # The same trust as running the project's own .venv/bin/python.
     if program == "eval":
         return kinds | {"other"} | (kinds_of(" ".join(args), cwd, root, depth + 1) if depth < 3 else set())
     if program in _SHELLS:
@@ -488,8 +495,14 @@ def tested(command, marked=False, root=None):
         return False
     mark = parts[-1][0] == ["echo", DONE]
     work = [words for words, _ in (parts[:-1] if mark else parts)]
-    if any(words[0] in _SHELL_ITSELF or _ASSIGN.match(words[0]) for words in work):
+    if any(words[0] in _SHELL_ITSELF and not (words[0] in ("source", ".") and len(words) == 2 and _own_environment(words[1], root or ".", root or "."))
+           or _ASSIGN.match(words[0]) for words in work):
         return False  # These can end the command early or change what a program's name means.
+    built = False
+    for words in work:
+        if words[0] == "dotnet" and "--no-build" in words and not built:
+            return False  # This tests whatever was built last, not the files as they are now.
+        built |= words[:2] == ["dotnet", "build"]
     if marked:
         # The mark must come only from the end of this command. Nothing before it may print something else's text.
         if not mark or command.count(DONE) != 1 or any(DONE in word for words in work for word in words):
@@ -509,7 +522,7 @@ def only_sends(command):
     """A push from the current folder's own repository, with nothing beside it that could add commits or go elsewhere."""
     parts, clear = read(command)
     return clear and bool(parts) and all(
-        words[:2] == ["git", "push"] or words[0] in ("gh", "glab") or _name(words[0]) in _READERS
+        words[:2] == ["git", "push"] or words[0] in ("gh", "glab") or _name(words[0]) in _READERS | {"grep", "rg", "jq"}
         or words[0] == "git" and words[1:2] in (["status"], ["log"], ["diff"]) or _tested(words, None) for words, _ in parts)
 
 
