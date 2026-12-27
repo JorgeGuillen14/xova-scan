@@ -58,12 +58,15 @@ _INSTALLS = {"pip": {"install", "download"}, "pip3": {"install", "download"}, "u
              "go": {"get", "install"}, "gem": {"install"}, "bundle": {"install"}, "apt": {"install"}, "apt-get": {"install"},
              "dotnet": {"add", "tool"}, "composer": {"require", "install"}, "choco": {"install"}, "winget": {"install"},
              **{name: {"install", "i", "add", "ci", "update", "upgrade", "link"} for name in _PACKAGES}}
+# Options that make a checking tool run or load something else, and words for work that goes beyond checking.
+_LOADS = re.compile(r"-{1,2}(?:exec|toolexec|vettool|rulesdir|override-ini|eval|init-script|globalSetup|to-command)(?:=.*)?|--config=?.*\w=.*", re.I)
+_BEYOND = {"deploy", "publish", "release", "upload", "push", "install", "clean", "prod", "production", "uninstall", "destroy", "bootrun",
+           "uploadarchives", "publishtomavenlocal", "run", "exec", "start", "migrate", "seed", "reset"}
+_BY_NAME = {"make", "gradle", "gradlew", "mvn", "mvnw"}  # Every plain word after these is one more piece of work.
 _GIT_LOOK = {"status", "log", "diff", "show", "ls-files", "rev-parse", "blame", "shortlog", "describe"}
 _GIT_FLAGS = re.compile(r"-(?:\d+|n|n\d+|s|sb|p|b|w|a|v|vv)|--(?:stat|short|branch|porcelain|oneline|graph|all|cached|staged|check|"
                         r"name-only|name-status|numstat|shortstat|patch|decorate|show-toplevel|abbrev-ref|no-color|list|"
                         r"merged|no-merged|show-current|others|exclude-standard|max-count=\d+|since=[\w .-]+)")
-
-
 
 
 def read(text):
@@ -167,6 +170,38 @@ def inside(value, cwd, root):
         return False
 
 
+def _checking(program, args, cwd, root):
+    """A checking tool that stays in the work folder and does nothing but check, as far as its command line says."""
+    values = [a for a in args if not a.startswith("-")]
+    for arg in args:
+        value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else re.sub(r"^-[A-Za-z](?=[/~.])", "", arg)
+        if _LOADS.fullmatch(arg):
+            return False
+        if value.startswith("~") or ".." in re.split(r"[\\/]", value):
+            return False
+        if value.startswith("/") and value != "/dev/null" or (Path(cwd) / value.split("::")[0]).is_symlink():
+            try:
+                if not (Path(cwd) / value.split("::")[0]).resolve().is_relative_to(Path(root).resolve()):
+                    return False
+            except (OSError, RuntimeError, ValueError):
+                return False
+    if program == "pytest" and any(a == "-p" and not b.startswith("no:") or a.startswith("-p") and a != "-p" and not a.startswith("-pno:")
+                                   for a, b in zip(args, [*args[1:], ""])):
+        return False  # -p loads any module by name.
+    if program in _BY_NAME:
+        known = _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program))
+        return all("=" not in v and v.split(":")[-1] in known for v in values)
+    if program in ("tox", "nox"):
+        return not _BEYOND & {piece for a in args for piece in re.split(r"[^a-z]+", a.lower())}
+    return True
+
+
+def _script(name):
+    """A project script whose name says that it only checks or builds."""
+    pieces = re.split(r"[:_.-]", name.lower())
+    return (name.split(":")[0] in _SCRIPTS) and not _BEYOND & set(pieces)
+
+
 def _git(args, cwd, root):
     plain = True
     while args and args[0].startswith("-"):
@@ -185,19 +220,23 @@ def _git(args, cwd, root):
     if sub == "commit":
         if "n" in joined or "--no-verify" in flags:
             return "danger"
+        # A message read from a file could carry that file's contents out with the next push.
+        if set("Ft") & set(joined) or any(f.startswith(("--file", "--template", "--pathspec-from")) for f in flags):
+            return "other"
         return "save" if plain and "--amend" not in flags else "other"
     if (sub in ("clean", "filter-branch", "filter-repo", "update-ref") or sub == "reset" and {"--hard", "--merge", "--keep"} & set(flags)
             or sub in ("branch", "tag") and (set("dDfM") & set(joined) or {"--delete", "--force"} & set(flags))
             or sub in ("stash", "reflog", "worktree", "remote") and values[:1] and values[0] in ("drop", "clear", "expire", "delete", "remove", "rm")
             or sub == "gc" and any(f.startswith("--prune") for f in flags)
-            or sub == "restore" and "--staged" not in flags
+            or sub == "restore" and (not ("S" in joined or "--staged" in flags) or "W" in joined or "--worktree" in flags)
             or sub == "checkout" and ("--" in rest or "." in values or "f" in joined or "--force" in flags)
             or sub == "switch" and ("f" in joined or {"--force", "--discard-changes"} & set(flags))):
         return "danger"
     if not plain:
         return "other"
     if sub == "add" or sub == "restore" or sub == "switch" or sub == "checkout" and "b" in joined:
-        return "save" if "f" not in joined and "--force" not in flags else "other"
+        moved = sub == "switch" and "C" in joined or any(f.startswith(("--force", "--pathspec-from")) for f in flags)
+        return "save" if "f" not in joined and not moved else "other"
     looking = sub in _GIT_LOOK or sub == "branch" and not values or sub in ("stash", "worktree") and values == ["list"]
     if looking and all(_GIT_FLAGS.fullmatch(f) for f in flags) and all(inside(v, cwd, root) for v in values if v != "list"):
         return "look"
@@ -287,12 +326,12 @@ def _one(words, cwd, root, depth):
         if args[1] in ("pip", "ensurepip"):
             return kinds | {"install"}
         if args[1] in ("pytest", "unittest", "mypy", "ruff", "compileall", "black"):
-            return kinds | {"check"}
+            return kinds | {"check" if _checking(args[1], args[2:], cwd, root) else "other"}
     if program in _PACKAGES:
         script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
-        return kinds | {"check" if script.split(":")[0] in _SCRIPTS else "other"}
-    if program in _CHECKS or first in _SUBCHECKS.get(program.removesuffix("w") if program == "mvnw" else program, ()):
-        return kinds | {"check"}
+        return kinds | {"check" if _script(script) and _checking(program, args, cwd, root) else "other"}
+    if program in _CHECKS or first in _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), ()) or program in _BY_NAME and first:
+        return kinds | {"check" if _checking(program, args, cwd, root) else "other"}
     if program == "cd":
         return kinds | {"look" if len(args) == 1 and inside(args[0], cwd, root) else "other"}
     if program in _READERS | {"grep", "rg", "sed"} and _look(program, args, cwd, root):
@@ -323,10 +362,16 @@ def kinds_of(command, cwd, root, depth=0):
     return kinds
 
 
-def _tested(words):
+def _tested(words, root):
     program, args = _name(words[0]), words[1:]
     if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:]:
-        return _tested(args[1:])
+        return _tested(args[1:], root)
+    module = args[:1] == ["-m"] and args[1:]
+    if root and not _checking(args[1] if module else program, args[2:] if module else args, root, root):
+        return False
+    if any(re.match(r"-D(?:skipTests|maven\.test\.(?:skip|failure))", a) for a in args) or program in ("gradle", "gradlew") and (
+            {"-x", "--exclude-task", "--continue", "-m"} & set(args)):
+        return False
     if _NOT_RUN & set(args) or program == "make" and any(re.match(r"-[a-z]*[nikqt]", a) for a in args):
         return False
     first = next((a for a in args if not a.startswith("-")), "")
@@ -335,20 +380,24 @@ def _tested(words):
     if program in _PACKAGES:
         script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
         return script.split(":")[0] in ("test", "tests", "unit", "coverage")
-    return program in _TESTS or first in {"test", "tests", "verify"} & _SUBCHECKS.get(program.removesuffix("w") if program == "mvnw" else program, set())
+    return program in _TESTS or first in {"test", "tests", "verify"} & _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), set())
 
 
-def tested(command, marked=False):
-    """Whether success of the whole command means that the project's tests passed. A pipe or ";" can hide a failure."""
+def tested(command, marked=False, root=None):
+    """Whether success of the whole command means that the project's tests passed. A pipe or ";" can hide a failure.
+
+    With the work folder given, tests that run somewhere else do not count."""
     if type(command) is not str or len(command) > MAX_COMMAND:
         return False
     parts, clear = read(command)
     if not clear or not parts or any(connector not in ("&&", "") for _, connector in parts):
         return False
+    if root and any(_name(words[0]) in ("cd", "pushd") and not (len(words) == 2 and inside(words[1], root, root)) for words, _ in parts):
+        return False
     mark = parts[-1][0] == ["echo", DONE]
     if marked and not mark:
         return False
-    return any(_tested(words) for words, _ in (parts[:-1] if mark else parts))
+    return any(_tested(words, root) for words, _ in (parts[:-1] if mark else parts))
 
 
 def strictest(kinds, coding):

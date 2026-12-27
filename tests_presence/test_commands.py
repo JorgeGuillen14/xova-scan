@@ -53,6 +53,35 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("danger", self.kinds(command))
                 self.assertEqual(strictest(self.kinds(command), CODING), "danger")
 
+    def test_a_check_that_reaches_further_is_not_just_a_check(self):
+        (self.root / "out").symlink_to("/etc")
+        for command in (
+            "make test deploy", "make test clean", "make test CC=rm", "make test -f /tmp/Makefile", "mvn verify deploy", "mvn test -f /tmp",
+            "./gradlew test publish", "gradle build uploadArchives", "tox -e publish", "nox -s release", "npm run build:deploy", "npm run check:publish",
+            "npm run test --prefix /tmp", "npm run test --prefix ../other", "cargo test --manifest-path /tmp/x", "go test -exec rm ./...",
+            "go build -toolexec=x", "go build -o ../x", "pytest -p evil", "pytest -pevil", "pytest -c /tmp/x", "pytest --basetemp=/Users/x", "pytest -o a=b --override-ini=x",
+            "ruff check --fix ~", "black /", "black out", "prettier --write /etc", "eslint --fix ../..", "tsc --outDir /", "python3 -m black /etc",
+            "python -m unittest /tmp/x", "git commit -F .env", "git commit --file=/etc/passwd", "git commit -t x -m y", "git switch -C main",
+        ):
+            with self.subTest(command):
+                self.assertIn("other", self.kinds(command))
+        for command in ("git restore --staged -W a.py", "git restore --staged --worktree a.py", "git restore -SW a.py"):
+            self.assertEqual(self.kinds(command), {"danger"}, command)
+        for command in ("pytest -p no:cacheprovider tests/test_a.py::test_b", f"pytest {self.root}/tests", "go test ./...", "go test ./a/... -run X",
+                        "make lint test", "mvn -q -DskipITs verify", "./gradlew :app:test", "tox -e py312,lint", "nox -s tests-3.12", "npm run test:e2e",
+                        "eslint --fix src", "prettier --write .", "cargo test --all-features", "ruff check --config pyproject.toml ."):
+            self.assertEqual(self.kinds(command), {"check"}, command)
+        self.assertEqual(self.kinds("git restore --staged a.py"), {"save"})
+
+    def test_tests_of_something_else_prove_nothing(self):
+        from xova_scan.presence.commands import tested
+        root = str(self.root)
+        for command in ("cd /tmp && pytest", "cd .. && pytest", "pytest /tmp/other", "python3 -m pytest /tmp/other", "uv run pytest ../x", "make test -f /tmp/m",
+                        "mvn test -DskipTests", "mvn verify -Dmaven.test.failure.ignore", "gradle build test -x test", "./gradlew test --continue"):
+            self.assertFalse(tested(command, root=root), command)
+        for command in (f"cd {root} && pytest", "cd app && npm test", f"pytest {root}/tests", "pytest"):
+            self.assertTrue(tested(command, root=root), command)
+
     def test_anything_not_fully_understood_goes_to_a_person(self):
         (self.root / "link").symlink_to("/etc")
         for command in (

@@ -64,10 +64,10 @@ def ran(client, tool, data):
     command, response = data["tool_input"].get("command"), data.get("tool_response")
     if tool == "codex":
         # Codex does not say whether a command failed. The shell prints this mark only after the tests pass.
-        good = type(response) is str and response.rstrip().rsplit("\n", 1)[-1] == DONE and tested(command, marked=True)
+        good = type(response) is str and response.rstrip().rsplit("\n", 1)[-1] == DONE and tested(command, marked=True, root=str(client.scope.directory))
     else:
         good = (type(response) is dict and not response.get("interrupted") and not response.get("backgroundTaskId")
-                and not data["tool_input"].get("run_in_background") and tested(command))
+                and not data["tool_input"].get("run_in_background") and tested(command, root=str(client.scope.directory)))
     identity, row = _row(client, data["session_id"])
     if good and row and row["tests"].get(data.get("tool_use_id")) == row["moves"]:
         _keep(client, identity, {**row, "passed": _files(client.scope.directory)})
