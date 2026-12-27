@@ -1,10 +1,12 @@
 """What XOVA understands about a command, and what it never calls harmless."""
 
+import os
 import shlex
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from xova_scan.presence.commands import KINDS, kinds_of, patched, strictest
 from support import CODING
@@ -120,6 +122,12 @@ class CommandTests(unittest.TestCase):
         for command in ("cd deep && cat out/hosts", "cd deep; cat out/hosts", "cd deep && ls; cat out/hosts", "cd - && cat x", "cd deep && cd - && ls", "pwd || cd nowhere && cat deep/out/hosts",
                         "/usr/bin/cd deep && cat out/hosts", "cat deep/out/hosts && cd deep", "command cd deep && cat out/hosts", "cd deep && cd sub && ls"):
             self.assertIn("other", self.kinds(command), command)
+        (self.root / ".claude").mkdir(exist_ok=True)
+        (self.root / "cfg").symlink_to(self.root / ".claude")
+        for command in ("prettier --write cfg/settings.local.json", "cd cfg && prettier --write settings.local.json"):
+            self.assertIn("other", self.kinds(command), command)
+        with patch.dict(os.environ, {"CDPATH": "/etc"}):
+            self.assertIn("other", self.kinds("cd deep && ls"))
         # Folder changes never hide what follows them, and never make the reading slow.
         self.assertIn("danger", self.kinds("cd a; cd b; cd c; cd d; cd e; cd f; cd g; cd h; cd i; xova-presence x"))
         nested = "cd a; cd b; cd c; cat " + "a " * 100
@@ -156,7 +164,7 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(tested(command, root=str(self.root)), command)
         (self.root / ".venv/bin").mkdir(parents=True)
         for command in ("npm test -v", "npm run test -v", "dotnet build -c Release && dotnet test --no-build", "dotnet build src/Lib && dotnet test --no-build",
-                        "dotnet build && git switch other && dotnet test --no-build", "dotnet build -p:Configuration=Release && dotnet test --no-build", "pushd sub && pytest",
+                        "dotnet build && git switch other && dotnet test --no-build", "dotnet build && dotnet format && dotnet test --no-build", "dotnet build -p:Configuration=Release && dotnet test --no-build", "pushd sub && pytest",
                         "/usr/bin/dotnet test --no-build", "go test -coverprofile=requirements.txt", "cd - && pytest", "yarn test -h", "dotnet test --no-build", "vitest --reporter verbose list", "source /tmp/.venv/bin/activate && pytest",
                         "source x/activate && pytest", "pytest --cov-report=html:src", "jest --watchAll"):
             self.assertFalse(tested(command, root=str(self.root)), command)

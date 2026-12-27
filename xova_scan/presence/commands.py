@@ -5,6 +5,7 @@ Anything else is "other", so a person decides. A project's own tests and scripts
 """
 
 import posixpath
+import os
 import re
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
@@ -189,7 +190,8 @@ def inside(value, cwd, root):
             or any(piece == ".." or piece.startswith(".") or RESTRICTED.search(piece) for piece in pieces if piece)):
         return False
     try:
-        return (Path(cwd) / value).resolve().is_relative_to(Path(root).resolve())
+        # A link may lead outside the folder, or to hidden settings under an ordinary name.
+        return not any(piece.startswith(".") for piece in (Path(cwd) / value).resolve().relative_to(Path(root).resolve()).parts)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -210,7 +212,8 @@ def _checking(program, args, cwd, root):
         if value == "/dev/null":
             continue
         try:
-            if not (Path(cwd) / value.split("::")[0]).resolve().is_relative_to(Path(root).resolve()):
+            # Outside the folder this fails. A link can also give a protected file an ordinary name.
+            if _protected(str((Path(cwd) / value.split("::")[0]).resolve().relative_to(Path(root).resolve()))):
                 return False
         except (OSError, RuntimeError, ValueError):
             return False
@@ -422,6 +425,8 @@ def _one(words, cwd, root, depth):
 
 def _goes(words, cwd, root):
     """The folder that a plain "cd" leads to, or None. "cd -" goes back to a folder nobody can see from here."""
+    if os.environ.get("CDPATH"):
+        return None  # With this setting, the same words can lead to another folder.
     return Path(cwd) / words[1] if len(words) == 2 and not words[1].startswith("-") and inside(words[1], cwd, root) else None
 
 
@@ -544,6 +549,8 @@ def tested(command, marked=False, root=None):
                 return False  # This tests whatever was built last, not the files as they are now.
             if words[1:2] == ["build"]:
                 built.append([here, made])
+            elif words[1:2] != ["test"]:
+                built = []
         elif not _name(words[0]) in _READERS | {"cd"}:
             built = []  # This may have changed the files since the build.
     if marked:
