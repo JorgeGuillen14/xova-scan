@@ -179,7 +179,7 @@ class Gateway:
             return {"revision": self.client.scope.write(name, text, prior)}
         raise Refusal(403, "No such work-file operation")
 
-    def dispatch(self, action, name, text=None, *, extra=None, resume=None, kinds=None, zone=None, can_ask=True, _trial=False):
+    def dispatch(self, action, name, text=None, *, extra=None, resume=None, kinds=None, zone=None, can_ask=True, shown=None, _trial=False):
         """One decision and one verified result. The caller serializes against the service and other tools."""
         require(action in ACTIONS)
         online, failure = True, None
@@ -228,7 +228,7 @@ class Gateway:
                 return self._deny(data, "pilot_boundary")
         if data["decision"] == "approval":
             try:
-                result = self._approval(data, version, resume, name)
+                result = self._approval(data, version, resume, name or shown)
             except (OSError, ValueError, KeyError):
                 return self._deny(data, "unavailable")
             if result:

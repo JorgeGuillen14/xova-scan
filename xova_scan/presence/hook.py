@@ -1,6 +1,8 @@
 """Answer an AI coding tool before it acts. An allowed request returns control to the tool's own permission system."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 from .client import Client
@@ -94,6 +96,16 @@ def _work(tool, name, values, cwd, scope):
     return action, "", {kind}, "work"
 
 
+def _commits(root):
+    """The commits a push could send. A permission for them does not cover commits added afterwards."""
+    if not (root / ".git").exists():
+        return None
+    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    return [subprocess.run(["git", "-C", str(root), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=5, check=True).stdout
+            for args in (("rev-parse", "--revs-only", "HEAD"), ("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"))]
+
+
 def evaluate(vault, raw, tool="claude-code"):
     require(0 < len(raw) <= 256 * 1024)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
@@ -117,8 +129,11 @@ def evaluate(vault, raw, tool="claude-code"):
         point = next(point for point, owner in HOOKS.items() if owner == tool)
         # A description beside a command is only for people. Rewording it is not a new request.
         exact = values["command"] if type(values.get("command")) is str and action == "execute" else values
+        if kinds and "send" in kinds:
+            exact = [exact, _commits(scope.directory)]
         result = Gateway(client, tool=tool, point=point, session=session).dispatch(
-            action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool != "codex")
+            action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool != "codex",
+            shown=values["command"][:500] if action == "execute" and type(values.get("command")) is str else name)
     if result.get("status") == "handed_off":
         return answer(tool, "allow")
     if result.get("status") == "ask":

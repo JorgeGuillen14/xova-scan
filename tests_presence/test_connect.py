@@ -3,6 +3,7 @@
 import io
 import json
 import contextlib
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -216,3 +217,19 @@ class ToolTests(ConnectCase):
                 hook.run(self.state, False, io.BytesIO(b"{"), tool)
             said = json.loads(out.getvalue())
             self.assertEqual(said["permission"] if tool == "cursor" else said["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_permission_to_publish_covers_only_the_commits_that_were_there(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=self.work, check=True, capture_output=True)
+        git("init", "-q", "--template=")
+        git("commit", "-q", "--allow-empty", "-m", "one")
+        self.assertEqual(self.command("claude-code", "git push"), "deny")
+        [(request, (_, body))] = self.registry.requests.items()
+        [waiting] = self.client.status()["requests"]
+        self.assertEqual(waiting["local_path"], "git push")  # Shown on this computer only.
+        self.registry.requests[request] = ("approved", body)
+        git("commit", "-q", "--allow-empty", "-m", "two")
+        self.assertEqual(self.command("claude-code", "git push"), "deny")
+        git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.command("claude-code", "git push"), "allow")
+        assert "git push" not in json.dumps(self.registry.calls)
