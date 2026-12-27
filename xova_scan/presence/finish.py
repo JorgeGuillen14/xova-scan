@@ -6,6 +6,7 @@ XOVA sees that a test command ran and succeeded. It cannot judge whether the tes
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import time
 
@@ -13,8 +14,18 @@ from .commands import DONE, tested
 from .connect import RULES, SETTINGS
 from .gateway import Gateway, _hash
 
-SENT_BACK, SESSIONS = 2, 20
+SENT_BACK, SESSIONS, LARGE = 2, 20, 4 * 1024 * 1024
 STILL = {"look", "check", "save", "web"}  # Kinds of work that leave the project's own files alone.
+
+
+def _content(path, info):
+    """What a file holds. For a large one, its size and the times the system itself keeps."""
+    if stat.S_ISLNK(info.st_mode):
+        return os.fsdecode(os.readlink(path))
+    if stat.S_ISREG(info.st_mode) and info.st_size <= LARGE:
+        with open(path, "rb") as source:
+            return hashlib.sha256(source.read()).hexdigest()
+    return f"{info.st_size} {info.st_mtime_ns} {info.st_ctime_ns}"
 
 
 def _files(root):
@@ -30,7 +41,7 @@ def _files(root):
             continue
         try:
             info = os.lstat(os.path.join(os.fsencode(root), name))
-            state = f"{info.st_size} {info.st_mtime_ns} {info.st_mode}"
+            state = f"{info.st_mode} " + _content(os.path.join(os.fsencode(root), name), info)
         except FileNotFoundError:
             state = "gone"
         found.update(name + b"\0" + state.encode() + b"\n")
@@ -62,12 +73,13 @@ def begin(client, session, kinds, call):
 def ran(client, tool, data):
     """A command finished. Believe it only when the tests alone decided whether it succeeded."""
     command, response = data["tool_input"].get("command"), data.get("tool_response")
+    later = data["tool_input"].get("run_in_background")
     if tool == "codex":
         # Codex does not say whether a command failed. The shell prints this mark only after the tests pass.
-        good = type(response) is str and response.rstrip().rsplit("\n", 1)[-1] == DONE and tested(command, marked=True, root=str(client.scope.directory))
+        good = not later and type(response) is str and response.rstrip().rsplit("\n", 1)[-1] == DONE and tested(command, marked=True, root=str(client.scope.directory))
     else:
-        good = (type(response) is dict and not response.get("interrupted") and not response.get("backgroundTaskId")
-                and not data["tool_input"].get("run_in_background") and tested(command, root=str(client.scope.directory)))
+        good = (not later and type(response) is dict and type(response.get("stdout")) is str and not response.get("interrupted")
+                and not response.get("backgroundTaskId") and response.get("exit_code", 0) == 0 and not response.get("is_error") and tested(command, root=str(client.scope.directory)))
     identity, row = _row(client, data["session_id"])
     if good and row and row["tests"].get(data.get("tool_use_id")) == row["moves"]:
         _keep(client, identity, {**row, "passed": _files(client.scope.directory)})
@@ -92,8 +104,11 @@ def stop(client, tool, point, data):
         "execute", "", extra=now, kinds={now[0]}, zone="work")
     blocked = result.get("reason") == "kind_finish" and result["status"] == "blocked"
     _keep(client, identity, {**row, "back": row["back"] + blocked})
-    return {"decision": "block", "reason": result["message"] + (
-        f" End the command with: && echo {DONE}" if tool == "codex" else "")} if blocked else {}
+    if blocked:
+        return {"decision": "block", "reason": result["message"] + (f" End the command with: && echo {DONE}" if tool == "codex" else "")}
+    if result["status"] == "handed_off":
+        return {}
+    return {"systemMessage": "XOVA could not check how this work ended. " + result["message"]}
 
 
 def wanted(raw):

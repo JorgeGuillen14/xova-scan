@@ -6,10 +6,10 @@ import subprocess
 from pathlib import Path
 
 from .client import Client
-from .commands import inside, kinds_of, patched
+from .commands import inside, kinds_of, only_sends, patched, sends_commits
 from .gateway import HOOKS, Gateway
 from .scope import classify
-from .wire import require
+from .wire import digest, require
 
 MAX_INPUT = 1024 * 1024
 MAPPING = {"Read": "read", "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit", "Write": "create",
@@ -97,19 +97,39 @@ def _work(tool, name, values, cwd, scope):
                 pass
             except (OSError, ValueError):
                 file = ""
-        return action, file, None if action == "read" else {"write"}, None
+        return action, file, {"look"} if action == "read" else {"write"}, None
     kind = {"external": "web", "delegate": "helper", "execute": "danger"}.get(action, "tool" if name.startswith("mcp__") else "other")
     return action, "", {kind}, "work"
 
 
-def _commits(root):
-    """The commits a push could send. A permission for them does not cover commits added afterwards."""
-    if not (root / ".git").exists():
-        return None
+def _commits(folder, command):
+    """The repository, its commits and where it sends them. A permission does not cover anything that changes afterwards."""
     env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-    return [subprocess.run(["git", "-C", str(root), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=5, check=True).stdout
-            for args in (("rev-parse", "--revs-only", "HEAD"), ("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"))]
+
+    def ask(*args, check=True):
+        done = subprocess.run(["git", "-C", str(folder), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=5, check=check)
+        return done.stdout if done.returncode == 0 else None
+
+    top = ask("rev-parse", "--show-toplevel", check=False)
+    if top is None:
+        return None
+    # A push can also name a branch as it was last seen elsewhere.
+    places = ["refs/heads", "refs/tags", *(["refs/remotes"] if "/" in command else [])]
+    return [top, ask("rev-parse", "--revs-only", "HEAD"), ask("for-each-ref", "--format=%(objectname) %(refname)", *places),
+            ask("remote", "-v"), ask("config", "--get-regexp", r"^(push|branch|remote|url)\.", check=False)]
+
+
+def _before(scope, cwd, command):
+    """The files a patch changes, with their content now. The same patch elsewhere, or on other content, is a new request."""
+    found = []
+    for file in patched(command)[0]:
+        name = scope.relative(str(cwd / file))
+        try:
+            found.append([name, digest(scope.read(name))])
+        except (OSError, ValueError):
+            found.append([name, None])
+    return found
 
 
 def evaluate(vault, raw, tool="claude-code"):
@@ -139,8 +159,14 @@ def evaluate(vault, raw, tool="claude-code"):
         point = next(point for point, owner in HOOKS.items() if owner == tool)
         # A description beside a command is only for people. Rewording it is not a new request.
         exact = values["command"] if type(values.get("command")) is str and action == "execute" else values
-        if kinds and "send" in kinds:
-            exact = [exact, _commits(scope.directory)]
+        if name == "apply_patch":
+            exact = [exact, _before(scope, cwd, values.get("command"))]
+        elif kinds and "send" in kinds and type(exact) is str and sends_commits(exact):
+            if vault.get("state") == "active" and client.cached()["policy"]["mode"] != "observe" and not only_sends(exact):
+                return denied("XOVA: push in a command of its own, from the repository's own folder, after everything is saved. "
+                              "Then the permission covers exactly what goes out.", tool)
+            exact = [exact, _commits(cwd, exact)]
+        exact = [exact, str(cwd.resolve())]  # The same words in another folder are a different request.
         result = Gateway(client, tool=tool, point=point, session=session).dispatch(
             action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool != "codex",
             shown=values["command"][:500] if action == "execute" and type(values.get("command")) is str else name)

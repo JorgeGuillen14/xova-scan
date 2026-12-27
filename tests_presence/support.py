@@ -38,7 +38,7 @@ def compile_table(policy):
             decision = policy["coding"][kind]
             if policy["mode"] == "observe":
                 return {"decision": "observe", "reason": "would_" + decision}
-            if connection == "offline" and not (kind == "look" and policy["offline_read"] and decision == "allow"):
+            if connection == "offline" and kind not in ("finish", "proved") and not (kind == "look" and policy["offline_read"] and decision == "allow"):
                 return {"decision": "deny", "reason": "online_required"}
             return {"decision": decision, "reason": "kind_" + kind}
         table["coding"] = {c: {k: answer(k, c) for k in policy["coding"]} for c in ("online", "offline")}

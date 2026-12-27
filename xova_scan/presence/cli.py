@@ -133,6 +133,7 @@ def _service(vault, argv, *, once=False):
         try:
             with vault.exclusive():
                 if vault.get("state") in ("revoked", "rejected"):
+                    client.cycle()  # Only takes out what is left in a folder that was out of reach before.
                     return 0
                 if once:
                     remaining = vault.get("next_retry", 0) - now()

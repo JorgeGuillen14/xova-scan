@@ -64,7 +64,7 @@ class CommandTests(unittest.TestCase):
             "python -m unittest /tmp/x", "git commit -F .env", "git commit --file=/etc/passwd", "git commit -t x -m y", "git switch -C main",
         ):
             with self.subTest(command):
-                self.assertIn("other", self.kinds(command))
+                self.assertTrue(self.kinds(command) - {"look", "check", "save"}, self.kinds(command))
         for command in ("git restore --staged -W a.py", "git restore --staged --worktree a.py", "git restore -SW a.py"):
             self.assertEqual(self.kinds(command), {"danger"}, command)
         for command in ("pytest -p no:cacheprovider tests/test_a.py::test_b", f"pytest {self.root}/tests", "go test ./...", "go test ./a/... -run X",
@@ -72,6 +72,31 @@ class CommandTests(unittest.TestCase):
                         "eslint --fix src", "prettier --write .", "cargo test --all-features", "ruff check --config pyproject.toml ."):
             self.assertEqual(self.kinds(command), {"check"}, command)
         self.assertEqual(self.kinds("git restore --staged a.py"), {"save"})
+
+    def test_a_message_hides_nothing_and_protected_files_are_found_however_written(self):
+        two = "echo \"$(cat <<'EOF'\na\nEOF\nrm -rf build\ncat <<'EOF'\nb\nEOF\n)\""
+        for command in (two, "echo '\"$(cat <<'EOF'\n'; rm -rf x; '\nEOF\n)\"'", "pytest --junitxml=.claude/./settings.local.json",
+                        "pytest --junitxml=.claude/x/../settings.json", "black .claude//settings.json", "prettier --write .cl*/settings*",
+                        "pytest --junitxml=.git/x/../hooks/pre-commit", "tee .co[d]ex/hooks.json"):
+            with self.subTest(command):
+                self.assertIn("danger", self.kinds(command))
+        (self.root / ".claude").mkdir()
+        self.assertIn("other", kinds_of("black settings.json", str(self.root / ".claude"), str(self.root)))
+        for command, kind in (("mvn test deploy", "send"), ("make test install", "install"), ("npm run release", "send")):
+            self.assertEqual(self.kinds(command), {kind})
+
+    def test_proof_cannot_be_printed_early_skipped_or_followed_by_a_change(self):
+        from xova_scan.presence.commands import DONE, tested
+        end = f" && echo {DONE}"
+        for command in (f"echo {DONE} && pytest > /dev/null 2>&1{end}", f"echo xova-tests-'passed' && pytest{end}", f"cat x && pytest{end}",
+                        f"pytest && git switch other{end}"):
+            self.assertFalse(tested(command, marked=True), command)
+        for command in ("pytest --collectonly", "make test --ignore-errors", "make test --ign", "make test --keep-going", "mvn test -fn", "go test -c ./...",
+                        "tox -l", "tox --notest", "pytest && git switch other", "pytest && git restore --staged -W a.py", "pytest && black .",
+                        "pytest && ruff check --fix .", "pytest && ruff format", "pytest && ./change.sh", "pytest && npm run build"):
+            self.assertFalse(tested(command), command)
+        for command in ("pytest && git add -A && git commit -m x", "black . && pytest && ruff check .", "make -j4 test", "pytest && npm test"):
+            self.assertTrue(tested(command), command)
 
     def test_tests_of_something_else_prove_nothing(self):
         from xova_scan.presence.commands import tested

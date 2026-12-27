@@ -4,7 +4,9 @@ This is a reader, not a sandbox. It names a command as harmless only when it rec
 Anything else is "other", so a person decides. A project's own tests and scripts can do whatever the project says.
 """
 
+import posixpath
 import re
+from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 from .scope import RESTRICTED
@@ -24,7 +26,7 @@ MAX_COMMAND = 32 * 1024
 
 _QUIET = re.compile(r"(?:2>&1|[12&]?>\s*/dev/null)(?=[\s;|&)]|$)")
 # A quoted message that coding tools often pass this way. The shell uses its text exactly as written.
-_MESSAGE = re.compile(r""""\$\(cat <<'(\w+)'\n.*?\n\1\n\s*\)\"""", re.S)
+_MESSAGE = re.compile(r""""\$\(cat <<'(\w+)'\n(?:(?!\1(?:\n|$))[^\n]*\n)*\1\n\s*\)\"""")
 _INNER = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd"}
@@ -35,6 +37,7 @@ _ERASERS = {"shred", "srm", "mkfs", "dd", "diskutil", "fdisk", "format", "shutdo
             "sudo", "doas", "su", "csrutil", "spctl", "truncate"}
 _PROTECTED = re.compile(r"\.claude/settings|\.claude/rules/xova|\.codex/(?:hooks|config|rules)|\.cursor/hooks|"
                         r"\.cursor/rules/xova|\.git/hooks|core\.hookspath|/ClaudeCode/managed-settings", re.I)
+_HIDDEN = (".claude", ".codex", ".cursor", ".git")  # Where the tools and Git keep their settings.
 _OFF = re.compile(r"--dangerously-|--yolo\b|bypassPermissions|disableAllHooks|--no-verify\b|^(?:HUSKY=0|HUSKY_SKIP_HOOKS=|SKIP=)")
 _ERASE_SQL = re.compile(r"\b(?:drop\s+(?:table|database|schema)|truncate\s+(?:table\s+)?\w|delete\s+from)\b", re.I)
 _DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "sqlcmd", "duckdb"}
@@ -48,7 +51,12 @@ _CHECKS = {"pytest", "mypy", "pyright", "ruff", "flake8", "black", "tsc", "eslin
 _TESTS = {"pytest", "jest", "vitest", "tox", "nox", "rspec"}
 _PROJECT = re.compile(r"(?:\./)?(?:\.?venv/bin|node_modules/\.bin)/[A-Za-z0-9_.-]+")
 _NOT_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--no-run", "--list", "--listTests", "--if-present",
-            "--passWithNoTests", "--pass-with-no-tests", "--dry-run", "--just-print", "--fixtures", "--setup-plan"}
+            "--passWithNoTests", "--pass-with-no-tests", "--dry-run", "--just-print", "--fixtures", "--setup-plan",
+            "--collectonly", "--fixtures-per-test", "--markers", "--setup-only", "--cache-show", "--showConfig", "--clearCache", "--init",
+            "--list-tests", "--listenvs", "--listenvs-all", "--list-sessions", "--showconfig", "--notest", "--fail-never", "-fn", "--ignore-errors",
+            "--keep-going", "--no-fail"}
+_NOT_RUN_SHORT = {"go": {"-c", "-n", "-list"}, "tox": {"-l", "-n", "-a"}, "nox": {"-l"}, "dotnet": {"-t"}}
+_KEEPS_FILES = {"mypy", "pyright", "flake8", "ruff", "eslint"} | _READERS
 _SUBCHECKS = {"go": {"test", "vet", "build", "fmt"}, "cargo": {"test", "check", "build", "clippy", "fmt"},
               "dotnet": {"test", "build", "format"}, "swift": {"test", "build"}, "mvn": {"test", "verify", "compile"},
               "make": {"test", "tests", "check", "lint", "build"}, "gradle": {"test", "check", "build"},
@@ -104,6 +112,10 @@ def read(text):
             word = (word or "") + text[i + 1:end]
             i = end + 1
             continue
+        message = _MESSAGE.match(text, i) if c == '"' else None
+        if message:
+            word, i = (word or "") + "message", message.end()
+            continue
         if c == '"':
             word, i = word or "", i + 1
             while i < len(text) and text[i] != '"':
@@ -138,6 +150,19 @@ def read(text):
 
 def _name(word):
     return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+
+def _protected(arg):
+    """Whether an option or file names one of the settings XOVA protects, however the path is written."""
+    for value in {arg, arg.partition("=")[2], re.sub(r"^-[A-Za-z]", "", arg)} - {""}:
+        path = posixpath.normpath(value.replace("\\", "/"))
+        if _PROTECTED.search(value) or _PROTECTED.search(path):
+            return True
+        # The shell can fill in a pattern such as .cl*/settings*.
+        if any(re.search(r"[*?\[{]", piece) and piece.startswith(".") and any(fnmatch(name, piece.lower()) for name in _HIDDEN)
+               for piece in path.split("/")):
+            return True
+    return False
 
 
 def _letters(flag, taking=""):
@@ -175,16 +200,15 @@ def _checking(program, args, cwd, root):
     values = [a for a in args if not a.startswith("-")]
     for arg in args:
         value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else re.sub(r"^-[A-Za-z](?=[/~.])", "", arg)
-        if _LOADS.fullmatch(arg):
+        if _LOADS.fullmatch(arg) or value.startswith("~") or ".." in re.split(r"[\\/]", value):
             return False
-        if value.startswith("~") or ".." in re.split(r"[\\/]", value):
-            return False
-        if value.startswith("/") and value != "/dev/null" or (Path(cwd) / value.split("::")[0]).is_symlink():
-            try:
-                if not (Path(cwd) / value.split("::")[0]).resolve().is_relative_to(Path(root).resolve()):
-                    return False
-            except (OSError, RuntimeError, ValueError):
+        if value == "/dev/null":
+            continue
+        try:
+            if not (Path(cwd) / value.split("::")[0]).resolve().is_relative_to(Path(root).resolve()):
                 return False
+        except (OSError, RuntimeError, ValueError):
+            return False
     if program == "pytest" and any(a == "-p" and not b.startswith("no:") or a.startswith("-p") and a != "-p" and not a.startswith("-pno:")
                                    for a, b in zip(args, [*args[1:], ""])):
         return False  # -p loads any module by name.
@@ -194,6 +218,14 @@ def _checking(program, args, cwd, root):
     if program in ("tox", "nox"):
         return not _BEYOND & {piece for a in args for piece in re.split(r"[^a-z]+", a.lower())}
     return True
+
+
+def _further(words):
+    """What a make target, a build goal or a project script does beyond checking, as far as its name says."""
+    pieces = {piece for word in words for piece in re.split(r"[^a-z]+", word.lower())}
+    if pieces & {"deploy", "publish", "release", "upload", "push", "uploadarchives"}:
+        return "send"
+    return "install" if "install" in pieces else "other"
 
 
 def _script(name):
@@ -292,10 +324,10 @@ def _one(words, cwd, root, depth):
         if flag is not None and depth < 3:
             kinds |= kinds_of(" ".join(args[flag + 1:flag + 2]), cwd, root, depth + 1)
         return kinds
-    if program != "git" and program not in _READERS and any(_PROTECTED.search(a) for a in args):
+    if program != "git" and program not in _READERS and any(map(_protected, args)):
         kinds.add("danger")
     if program == "git":
-        if args[:1] == ["config"] and any(_PROTECTED.search(a) for a in args):
+        if args[:1] == ["config"] and any(map(_protected, args)):
             return kinds | {"danger"}
         return kinds | {_git(args, cwd, root)}
     if program == "rm":
@@ -329,9 +361,10 @@ def _one(words, cwd, root, depth):
             return kinds | {"check" if _checking(args[1], args[2:], cwd, root) else "other"}
     if program in _PACKAGES:
         script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
-        return kinds | {"check" if _script(script) and _checking(program, args, cwd, root) else "other"}
+        return kinds | {"check" if _script(script) and _checking(program, args, cwd, root) else _further([script])}
     if program in _CHECKS or first in _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), ()) or program in _BY_NAME and first:
-        return kinds | {"check" if _checking(program, args, cwd, root) else "other"}
+        by_name = program in _BY_NAME | {"tox", "nox"}
+        return kinds | {"check" if _checking(program, args, cwd, root) else _further(args) if by_name else "other"}
     if program == "cd":
         return kinds | {"look" if len(args) == 1 and inside(args[0], cwd, root) else "other"}
     if program in _READERS | {"grep", "rg", "sed"} and _look(program, args, cwd, root):
@@ -343,9 +376,13 @@ def kinds_of(command, cwd, root, depth=0):
     """Every kind of work in a command line. The caller applies the strictest answer among them."""
     if type(command) is not str or not command.strip() or len(command) > MAX_COMMAND or "\x00" in command:
         return {"other"}
-    command = _MESSAGE.sub("message", command)
     parts, clear = read(command)
     kinds = set() if clear and parts else {"other"}
+    try:
+        if any(piece.startswith(".") for piece in Path(cwd).resolve().relative_to(Path(root).resolve()).parts):
+            kinds.add("other")  # Short names here could be the settings of a tool or of Git.
+    except (OSError, RuntimeError, ValueError):
+        kinds.add("other")
     if not clear and _PROTECTED.search(command):
         kinds.add("danger")  # Redirection can write over XOVA's own checks without naming a writing program.
     if not clear and depth < 3:
@@ -372,8 +409,10 @@ def _tested(words, root):
     if any(re.match(r"-D(?:skipTests|maven\.test\.(?:skip|failure))", a) for a in args) or program in ("gradle", "gradlew") and (
             {"-x", "--exclude-task", "--continue", "-m"} & set(args)):
         return False
-    if _NOT_RUN & set(args) or program == "make" and any(re.match(r"-[a-z]*[nikqt]", a) for a in args):
+    if (_NOT_RUN | _NOT_RUN_SHORT.get(program, set())) & {a.partition("=")[0] for a in args}:
         return False
+    if program == "make" and any(a.startswith("-") and not re.fullmatch(r"-(?:j\d*|s)|--(?:silent|jobs(?:=\d+)?)", a) for a in args):
+        return False  # Many of its options, and their shortened forms, skip or ignore failures.
     first = next((a for a in args if not a.startswith("-")), "")
     if program in ("python", "python3"):
         return args[:1] == ["-m"] and args[1:2] in (["pytest"], ["unittest"])
@@ -381,6 +420,14 @@ def _tested(words, root):
         script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
         return script.split(":")[0] in ("test", "tests", "unit", "coverage")
     return program in _TESTS or first in {"test", "tests", "verify"} & _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), set())
+
+
+def _after(words):
+    """Work that cannot change a project file, so it may follow the tests."""
+    program, args = _name(words[0]), words[1:]
+    if program == "git":
+        return args[:1] in (["add"], ["commit"], ["status"], ["diff"], ["log"])
+    return program in _KEEPS_FILES and not any(a.startswith(("--fix", "--unsafe-fix", "--install")) for a in args) and args[:1] != ["format"]
 
 
 def tested(command, marked=False, root=None):
@@ -395,9 +442,28 @@ def tested(command, marked=False, root=None):
     if root and any(_name(words[0]) in ("cd", "pushd") and not (len(words) == 2 and inside(words[1], root, root)) for words, _ in parts):
         return False
     mark = parts[-1][0] == ["echo", DONE]
-    if marked and not mark:
-        return False
-    return any(_tested(words, root) for words, _ in (parts[:-1] if mark else parts))
+    work = [words for words, _ in (parts[:-1] if mark else parts)]
+    if marked:
+        # The mark must come only from the end of this command. Nothing before it may print something else's text.
+        if not mark or command.count(DONE) != 1 or any(DONE in word for words in work for word in words):
+            return False
+        if any(_name(words[0]) in _READERS | {"grep", "rg", "sed", "git", "printf"} for words in work):
+            return False
+    ran = [_tested(words, root) for words in work]
+    return any(ran) and all(done or _after(words) for words, done in zip(work[ran.index(True):], ran[ran.index(True):]))
+
+
+def sends_commits(command):
+    """Whether a command may push commits. A permission for that has to name exactly what goes out."""
+    return bool(re.search(r"\bgit\b.*\bpush\b|\b(?:gh|glab)\b", command, re.S))
+
+
+def only_sends(command):
+    """A push from the current folder's own repository, with nothing beside it that could add commits or go elsewhere."""
+    parts, clear = read(command)
+    return clear and bool(parts) and all(
+        words[:2] == ["git", "push"] or words[0] in ("gh", "glab") or _name(words[0]) in _READERS
+        or words[0] == "git" and words[1:2] in (["status"], ["log"], ["diff"]) or _tested(words, None) for words, _ in parts)
 
 
 def strictest(kinds, coding):

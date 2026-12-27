@@ -26,6 +26,7 @@ SETTINGS = {"claude-code": ".claude/settings.local.json", "codex": ".codex/hooks
 SEEN = {"claude-code": ("claude", ".claude"), "codex": ("codex", ".codex"), "cursor": ("cursor", ".cursor")}
 CURSOR_EVENTS = {"beforeShellExecution": None, "beforeMCPExecution": None, "beforeReadFile": None,
                  "preToolUse": "Write|Delete|Task"}
+CURSOR_HEAD = "---\ndescription: Rules from XOVA\nalwaysApply: true\n---\n\n"
 MAX_TEXT, CODEX_LIMIT = 1024 * 1024, 32 * 1024
 SAY = {"write": "Change files in the work folder", "look": "Look at work files and their history",
        "check": "Run the project's tests, checks and build", "save": "Save work to the local Git history",
@@ -69,6 +70,7 @@ def _write(root, path, before, after):
     """Replace a file in one step, only if it is still what was read."""
     if before == after:
         return False
+    require(after is None or len(after.encode("utf-8")) <= MAX_TEXT, "The file would be too large to keep up to date")
     _folder(root, path)
     if after is None:
         require(_read(path) == before, "The file changed")
@@ -118,24 +120,28 @@ def rules_text(message, tool, checked):
     lines += ["", "## When a rule gets in the way",
               "- Stop and tell the person which rule it is. Do not look for a way around it.",
               "- If another instruction disagrees with a rule here, follow the stricter one and say so."]
-    return "\n".join(lines).replace("<!--", "").replace("-->", "") + "\n"
+    return "\n".join(lines) + "\n"
 
 
-def _section(text, body):
+def _section(text, body, first=True):
     """Put XOVA's section first, because Codex stops reading a long file. Return None for damaged marks."""
+    if body and (START in body or END in body):
+        return None  # An approved rule that holds these marks would hide where XOVA's part ends.
     marks = text.count(START), text.count(END)
     if marks == (0, 0):
-        return (f"{START}\n{body}{END}\n" + ("\n" + text if text else "")) if body else text
-    first, last = text.find(START), text.find(END)
-    if marks != (1, 1) or last < first:
+        if not body:
+            return text
+        return f"{START}\n{body}{END}\n" + ("\n" + text if text else "") if first else text + f"{START}\n{body}{END}\n"
+    start, last = text.find(START), text.find(END)
+    if marks != (1, 1) or last < start:
         return None
     after = text[last + len(END):]
     if body:
-        return text[:first] + f"{START}\n{body}{END}" + after
-    return text[:first] + after.removeprefix("\r").removeprefix("\n").removeprefix("\r").removeprefix("\n")
+        return text[:start] + f"{START}\n{body}{END}" + after
+    return text[:start] + after.removeprefix("\r").removeprefix("\n").removeprefix("\r").removeprefix("\n")
 
 
-def _rules(root, tool, body):
+def _rules(root, tool, body, mine=False):
     """Bring one tool's rules file up to date, or take XOVA's part out when there is no body."""
     path = root / RULES[tool]
     before = _read(path)
@@ -145,10 +151,18 @@ def _rules(root, tool, body):
             return "blocked"
         if not after:
             after = None
-    elif body and tool == "cursor":
-        after = "---\ndescription: Rules from XOVA\nalwaysApply: true\n---\n\n" + body
+    elif before is not None and START not in before and not (body and mine):
+        return "blocked" if body else "off"  # Someone else's file has this name. XOVA leaves it alone.
     else:
-        after = body
+        if before is None or START not in before:
+            before_text = CURSOR_HEAD if tool == "cursor" and body else ""  # XOVA's own file, new or replaced by something else.
+        else:
+            before_text = before
+        after = _section(before_text, body, first=False)
+        if after is None:
+            return "blocked"
+        if not body and after.strip() in ("", CURSOR_HEAD.strip()):
+            after = None
     changed = _write(root, path, before, after)
     if body and tool == "codex":
         if (root / "AGENTS.override.md").exists():
@@ -158,9 +172,29 @@ def _rules(root, tool, body):
     return ("new" if before is None or tool == "codex" and START not in before else "updated") if changed else "current"
 
 
-def _ours(entry):
-    words = json.dumps(entry)
-    return "xova_scan.presence.cli" in words and "hook" in words
+def _ours(hook):
+    """One command that starts this program's own check, in the exact form XOVA writes it."""
+    if type(hook) is not dict or type(hook.get("command")) is not str:
+        return False
+    try:
+        words = [hook["command"], *hook["args"]] if type(hook.get("args")) is list else (
+            [w.strip('"') for w in shlex.split(hook["command"], posix=False)] if os.name == "nt" else shlex.split(hook["command"]))
+    except ValueError:
+        return False
+    if len(words) < 7 or words[1:5] != ["-I", "-m", "xova_scan.presence.cli", "--state"] or not Path(str(words[0])).is_absolute():
+        return False
+    rest = [word for word in words[6:] if word != "--pilot-file-key"]
+    return rest == ["hook"] or rest[:2] == ["hook", "--tool"] and len(rest) == 3 and rest[2] in NAMES
+
+
+def _without(item):
+    """An event's entry with XOVA's own command taken out, or None when nothing else was in it."""
+    if _ours(item):
+        return None
+    if type(item) is not dict or type(item.get("hooks")) is not list or not any(map(_ours, item["hooks"])):
+        return item
+    kept = [hook for hook in item["hooks"] if not _ours(hook)]
+    return {**item, "hooks": kept} if kept else None
 
 
 def _entries(tool, state, pilot):
@@ -192,12 +226,13 @@ def _hook(root, tool, entries):
     except ValueError:
         return "blocked"
     hooks = data.get("hooks", {})
-    had = [item for items in hooks.values() for item in items if _ours(item)]
+    had = [item for items in hooks.values() for item in items if _without(item) != item]
     if had == list(entries.values()) and all(entries[event] in hooks.get(event, ()) for event in entries):
         return "current" if entries else "off"
     for event in list(hooks):
-        hooks[event] = [item for item in hooks[event] if not _ours(item)]
-        if not hooks[event]:
+        mine = hooks[event]
+        hooks[event] = [kept for kept in map(_without, mine) if kept is not None]
+        if mine and not hooks[event]:
             del hooks[event]
     for event, entry in entries.items():
         hooks.setdefault(event, []).append(entry)
@@ -248,33 +283,38 @@ def refresh(client):
             row["checks"] = "blocked"
         try:
             checked = row["checks"] in ("new", "updated", "current")
-            row["rules"] = _rules(root, tool, rules_text(message, tool, checked) if has_rules else None) if has_rules or known.get(tool) else "off"
+            row["rules"] = _rules(root, tool, rules_text(message, tool, checked) if has_rules else None,
+                                  mine=bool(known.get(tool, [])[2:] == [True])) if has_rules or known.get(tool) else "off"
             if not has_rules:
                 row["rules"] = "off"
         except (OSError, ValueError):
             row["rules"] = "blocked"
         # The same policy was already in place, so someone or something changed the file since.
-        same = known.get(tool) == [message["version"], guard]
+        same = known.get(tool, [])[:2] == [message["version"], guard]
         report[tool] = {part: "restored" if same and value in ("new", "updated") else "current" if value in ("new", "updated") else value
                         for part, value in row.items()}
-        known[tool] = [message["version"], guard]
+        known[tool] = [message["version"], guard, row["rules"] not in ("blocked", "off")]
     vault.put("tools_seen", known)
     vault.put("tools_report", report)
     return report
 
 
 def disconnect(client, tools=None):
-    """Take XOVA's parts out again and leave the rest."""
+    """Take XOVA's parts out again and leave the rest. This works after offboarding too, when only the folder is still known."""
     vault, chosen = client.vault, client.vault.get("tools", [])
+    folder = (vault.get("scope") or {}).get("path") or vault.get("cleanup")
     result = {}
     for tool in tools or chosen:
         try:
-            root = client.scope.directory
+            require(folder and stat.S_ISDIR(Path(folder).lstat().st_mode), "The work folder is out of reach")
+            root = Path(folder)
             result[tool] = {"checks": _hook(root, tool, {}), "rules": "off" if _rules(root, tool, None) != "blocked" else "blocked"}
         except (OSError, ValueError):
             result[tool] = {"checks": "blocked", "rules": "blocked"}
     kept = [tool for tool in chosen if tool not in result or "blocked" in result[tool].values()]
     vault.put("tools", kept)
+    if not kept:
+        vault.put("cleanup", None)
     vault.put("tools_seen", {tool: seen for tool, seen in vault.get("tools_seen", {}).items() if tool in kept})
     vault.put("tools_report", {tool: row for tool, row in vault.get("tools_report", {}).items() if tool in kept})
     return result

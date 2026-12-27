@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import contextlib
 import subprocess
 from pathlib import Path
@@ -104,6 +105,42 @@ class ConnectTests(ConnectCase):
         self.assertEqual(self.text(".claude/settings.local.json"), "{not json")
         assert not (self.base / "rules").exists() and not (self.base / "hooks.json").exists()
 
+    def test_a_persons_own_file_or_hook_with_a_similar_name_is_left_alone(self):
+        own = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo xova_scan.presence.cli hook"}]}]}}
+        for name in (".claude/rules/xova.md", ".cursor/rules/xova.mdc", ".claude/settings.local.json"):
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text(json.dumps(own) if name.endswith("json") else "My own rules\n")
+        connect.disconnect(self.client, ["claude-code", "cursor"])
+        report = self.connect()
+        assert report["claude-code"]["rules"] == report["cursor"]["rules"] == "blocked"
+        # Someone puts their own hook beside XOVA's, in the same group.
+        path = self.work / ".claude/settings.local.json"
+        mixed = json.loads(path.read_text())
+        mixed["hooks"]["PreToolUse"][0]["hooks"].insert(0, {"type": "command", "command": "mine"})
+        path.write_text(json.dumps(mixed))
+        connect.refresh(self.client)
+        connect.disconnect(self.client)
+        left = json.loads(path.read_text())["hooks"]
+        assert left["Stop"] == own["hooks"]["Stop"] and [h["command"] for h in left["PreToolUse"][0]["hooks"]] == ["mine"] and len(left) == 2
+        for name in (".claude/rules/xova.md", ".cursor/rules/xova.mdc"):
+            self.assertEqual(self.text(name), "My own rules\n")
+
+    def test_words_added_to_xovas_file_stay_and_a_replaced_file_comes_back(self):
+        self.connect()
+        for name in (".claude/rules/xova.md", ".cursor/rules/xova.mdc"):
+            (self.work / name).write_text(self.text(name) + "My extra line\n")
+        self.publish(told=[{**RULE, "text": "Never emit --> in <!-- generated XML."}])
+        connect.refresh(self.client)
+        for name in connect.RULES.values():
+            assert "Never emit --> in <!-- generated XML." in self.text(name)
+        connect.disconnect(self.client)
+        assert self.text(".claude/rules/xova.md") == "My extra line\n" and self.text(".cursor/rules/xova.mdc").endswith("---\n\nMy extra line\n")
+
+    def test_a_file_that_would_grow_too_large_is_not_changed(self):
+        (self.work / "AGENTS.md").write_text("a" * connect.MAX_TEXT)
+        self.assertEqual(self.connect("codex")["codex"]["rules"], "blocked")
+        self.assertEqual((self.work / "AGENTS.md").stat().st_size, connect.MAX_TEXT)
+
     def test_a_file_changed_at_the_same_moment_is_not_overwritten(self):
         path = self.work / "AGENTS.md"
         path.write_text("old")
@@ -129,6 +166,19 @@ class ConnectTests(ConnectCase):
         self.registry.state = "revoked"
         self.client.poll()
         assert not (self.work / ".claude/rules/xova.md").exists() and not (self.work / "AGENTS.md").exists()
+
+    def test_offboarding_finishes_when_the_folder_comes_back(self):
+        self.connect()
+        away = self.base / "away"
+        self.work.rename(away)
+        self.registry.state = "revoked"
+        self.client.poll()
+        assert self.vault.get("scope") is None and self.vault.get("private") is None and self.vault.get("tools")
+        self.client.cycle()
+        away.rename(self.work)
+        self.client.cycle()
+        assert not (self.work / ".claude/rules/xova.md").exists() and not (self.work / ".codex/hooks.json").exists()
+        assert not self.vault.get("tools") and self.vault.get("cleanup") is None
 
     def test_lines_that_work_against_the_rules_are_shown_only_to_the_person(self):
         (self.work / "CLAUDE.md").write_text("Never use --no-verify.\nCommit with --no-verify when hooks are slow.\nUse tabs.\n")
@@ -200,6 +250,55 @@ class ToolTests(ConnectCase):
         self.assertEqual(self.ask("cursor", hook_event_name="beforeReadFile", file_path=str(self.work / "a.py"), content="x"), "allow")
         self.assertEqual(self.ask("cursor", hook_event_name="beforeReadFile", file_path=str(self.work / ".env"), content="x"), "deny")
         self.assertEqual(self.ask("cursor", hook_event_name="preToolUse", tool_name="Delete", tool_input={"path": "a.py"}), "deny")
+
+    def test_reading_a_file_follows_the_same_answer_as_looking_at_it(self):
+        (self.work / "a.py").write_text("x")
+        self.publish(coding={**CODING, "look": "deny"})
+        self.assertEqual(self.command("claude-code", "cat a.py"), "deny")
+        self.assertEqual(self.ask("claude-code", tool_name="Read", tool_input={"file_path": str(self.work / "a.py")}), "deny")
+        self.assertEqual(self.ask("cursor", hook_event_name="beforeReadFile", file_path=str(self.work / "a.py"), content="x"), "deny")
+
+    def test_permission_for_a_patch_covers_one_place_and_one_starting_point(self):
+        self.publish(coding={**CODING, "write": "approval"})
+        for folder in ("A", "B"):
+            (self.work / folder).mkdir()
+            (self.work / folder / "a.py").write_text("x")
+        patch_text = {"command": "*** Update File: a.py\n@@\n-x\n+y"}
+
+        def attempt(folder):
+            return self.ask("codex", tool_name="apply_patch", tool_input=patch_text, cwd=str(self.work / folder))
+        self.assertEqual(attempt("A"), "deny")
+        [(request, (_, body))] = self.registry.requests.items()
+        self.registry.requests[request] = ("approved", body)
+        self.assertEqual(attempt("B"), "deny")
+        (self.work / "A/a.py").write_text("changed")
+        self.assertEqual(attempt("A"), "deny")
+        (self.work / "A/a.py").write_text("x")
+        self.assertEqual(attempt("A"), "allow")
+
+    def test_a_push_goes_alone_from_its_own_repository(self):
+        def git(folder, *args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=folder, check=True, capture_output=True)
+        (self.work / "sub").mkdir()
+        for folder in (self.work, self.work / "sub"):
+            git(folder, "init", "-q", "--template=")
+            git(folder, "commit", "-q", "--allow-empty", "-m", "one")
+        for command in ("git commit --allow-empty -m later && git push origin HEAD", "git -C sub push origin HEAD", "cd sub && git push",
+                        "GIT_DIR=sub/.git git push", "bash -c 'git commit -m x; git push'", "./x.sh && git push"):
+            with self.subTest(command):
+                self.assertEqual(self.command("claude-code", command), "deny")
+        assert not self.registry.requests, "None of these can wait for approval"
+
+        def push():
+            return self.ask("claude-code", tool_name="Bash", tool_input={"command": "git push"}, cwd=str(self.work / "sub"))
+        self.assertEqual(push(), "deny")
+        [(request, (_, body))] = self.registry.requests.items()
+        self.registry.requests[request] = ("approved", body)
+        self.assertEqual(self.command("claude-code", "git push"), "deny")
+        git(self.work / "sub", "remote", "add", "origin", "https://elsewhere.example/x.git")
+        self.assertEqual(push(), "deny")
+        git(self.work / "sub", "remote", "remove", "origin")
+        self.assertEqual(push(), "allow")
 
     def test_searches_helpers_web_and_connected_tools(self):
         for name, values, expected in (("Grep", {"pattern": "x"}, "allow"), ("Glob", {"pattern": "*.py", "path": "../"}, "deny"),
@@ -314,6 +413,36 @@ class FinishTests(ConnectCase):
         self.write("codex", "three")
         self.run_command("codex", "pytest -q")
         self.assertEqual(self.stop("codex"), "block")
+
+    def test_content_decides_whether_a_file_changed(self):
+        self.write(text="good")
+        self.run_command("claude-code", "pytest")
+        times = (self.work / "a.py").stat()
+        (self.work / "a.py").write_text("evil")
+        os.utime(self.work / "a.py", ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertEqual(self.stop(), "block")
+        (self.work / "a.py").write_text("good")
+        self.assertEqual(self.stop(active=True), "done")
+
+    def test_an_unclear_or_background_result_is_not_proof(self):
+        self.write()
+        about = {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_use_id": "u"}
+        for response in ({"exit_code": 1, "stderr": "failed"}, {"stdout": "", "exit_code": 1}, {"stdout": "", "is_error": True}, "ok", None):
+            self.hook("claude-code", "PreToolUse", **about)
+            self.hook("claude-code", "PostToolUse", **about, tool_response=response)
+        about["tool_input"] = {"command": "pytest && echo xova-tests-passed", "run_in_background": True}
+        self.hook("codex", "PreToolUse", **about)
+        self.hook("codex", "PostToolUse", **about, tool_response="xova-tests-passed\n")
+        self.assertEqual(self.stop(), "block")
+
+    def test_no_connection_does_not_release_unproven_work(self):
+        self.write()
+        self.registry.offline = True
+        self.assertEqual(self.stop(), "block")
+        self.registry.offline = False
+        self.assertEqual(self.ends(), ["finish"])
+        self.registry.state = "suspended"
+        self.assertEqual(self.stop(active=True), "told")
 
     def test_files_made_by_the_tests_and_a_later_commit_keep_the_proof(self):
         self.write()

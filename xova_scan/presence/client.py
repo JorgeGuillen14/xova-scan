@@ -63,6 +63,7 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
             fields(rule, "id", "text", "source")
             for name, limit in (("id", 200), ("text", 500), ("source", 200)):
                 label(rule[name], limit)
+        require(len({rule["id"] for rule in definition["told"]}) == len(definition["told"]), "Unsupported rules in work policy", 403)
     # The signed table must describe exactly the human-reviewed policy. Do not
     # execute an inconsistent compilation, even if it bears a registry signature.
     matrix = fields(message["matrix"], "online", "offline", *(("coding",) if coding else ()))
@@ -71,7 +72,8 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
             for kind, rule in fields(answers, *KINDS).items():
                 if mode == "observe":
                     expected = {"decision": "observe", "reason": "would_" + coding[kind]}
-                elif connection == "offline" and not (kind == "look" and definition["offline_read"] and coding[kind] == "allow"):
+                elif connection == "offline" and kind not in ("finish", "proved") and not (
+                        kind == "look" and definition["offline_read"] and coding[kind] == "allow"):
                     expected = {"decision": "deny", "reason": "online_required"}
                 else:
                     expected = {"decision": coding[kind], "reason": "kind_" + kind}
@@ -225,6 +227,8 @@ class Client:
             self._disconnect()
             self.vault.put("private", None)
             self.vault.put("next_private", None)
+            if self.vault.get("tools"):
+                self.vault.put("cleanup", self.vault.get("scope")["path"])  # The folder was out of reach. Try again later.
             self.vault.put("scope", None)
             self.vault.put("last_event", "Offboarded. Remove the local hook, work tools and service definitions.")
         self.vault.put_current("state", result["state"])
@@ -452,6 +456,7 @@ class Client:
 
     def cycle(self, *, force=False):
         if self.vault.get("state") in ("revoked", "rejected"):
+            self._disconnect()
             return False
         if self.vault.get("claim"):
             self.enroll()
