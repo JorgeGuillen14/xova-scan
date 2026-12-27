@@ -2,6 +2,7 @@
 
 import shlex
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -116,9 +117,19 @@ class CommandTests(unittest.TestCase):
         (self.root / "deep").mkdir()
         (self.root / "deep/out").symlink_to("/etc")
         self.assertEqual(self.kinds("cd deep && ls"), {"look"})
-        for command in ("cd deep && cat out/hosts", "cd deep; cat out/hosts", "cd deep && ls; cat out/hosts", "cd - && cat x", "cd deep && cd - && ls"):
+        for command in ("cd deep && cat out/hosts", "cd deep; cat out/hosts", "cd deep && ls; cat out/hosts", "cd - && cat x", "cd deep && cd - && ls", "pwd || cd nowhere && cat deep/out/hosts",
+                        "/usr/bin/cd deep && cat out/hosts", "cat deep/out/hosts && cd deep", "command cd deep && cat out/hosts", "cd deep && cd sub && ls"):
             self.assertIn("other", self.kinds(command), command)
-        self.assertIn("other", self.kinds("; ".join(["cd deep"] * 2000)))
+        # Folder changes never hide what follows them, and never make the reading slow.
+        self.assertIn("danger", self.kinds("cd a; cd b; cd c; cd d; cd e; cd f; cd g; cd h; cd i; xova-presence x"))
+        nested = "cd a; cd b; cd c; cat " + "a " * 100
+        for _ in range(3):
+            nested = "cd a; cd b; cd c; sh -c " + shlex.quote(nested)
+        started = time.monotonic()
+        self.assertIn("other", self.kinds(nested))
+        self.assertIn("other", self.kinds("; ".join(["cd deep"] * 3000)))
+        self.assertEqual(self.kinds("cd a; cat " + "a " * 16_000), {"look"})
+        self.assertLess(time.monotonic() - started, 8)
 
     def test_a_shortened_or_unknown_option_is_never_routine(self):
         for command in ("git commit --no-verif -m x", "git commit --no-v -m x", "git restore --staged --workt -- a.py", "git switch --discard main",
@@ -145,6 +156,7 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(tested(command, root=str(self.root)), command)
         (self.root / ".venv/bin").mkdir(parents=True)
         for command in ("npm test -v", "npm run test -v", "dotnet build -c Release && dotnet test --no-build", "dotnet build src/Lib && dotnet test --no-build",
+                        "dotnet build && git switch other && dotnet test --no-build", "dotnet build -p:Configuration=Release && dotnet test --no-build", "pushd sub && pytest",
                         "/usr/bin/dotnet test --no-build", "go test -coverprofile=requirements.txt", "cd - && pytest", "yarn test -h", "dotnet test --no-build", "vitest --reporter verbose list", "source /tmp/.venv/bin/activate && pytest",
                         "source x/activate && pytest", "pytest --cov-report=html:src", "jest --watchAll"):
             self.assertFalse(tested(command, root=str(self.root)), command)

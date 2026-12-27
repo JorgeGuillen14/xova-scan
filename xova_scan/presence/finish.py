@@ -45,7 +45,7 @@ def _dates(folder):
         for name in sorted(names):
             info, count = os.lstat(os.path.join(here, name)), count + 1
             if count > 20_000:
-                raise OSError("Too many files to compare")  # The caller treats this as not known.
+                raise ValueError("Too many files to compare")  # Then the whole state is not known, and never counts as tested.
             found.update(os.path.join(here, name) + f"\0{info.st_size} {info.st_mtime_ns}\n".encode())
     return "dates " + found.hexdigest()
 

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from xova_scan.presence import cli, connect, hook
+from xova_scan.presence import cli, connect, finish, hook
 from support import CODING, PresenceCase
 
 RULE = {"id": "r1", "text": "Never put customer names in code.", "source": "Privacy policy 4.2"}
@@ -518,13 +518,18 @@ class FinishTests(ConnectCase):
 
     def test_a_broken_project_inside_the_project_still_shows_edits(self):
         (self.work / "sub").mkdir()
-        subprocess.run(["git", "init", "-q", "--template="], cwd=self.work / "sub", check=True)
         (self.work / "sub/b.py").write_text("one")
-        (self.work / "sub/.git/HEAD").write_text("broken")
+        subprocess.run(["git", "init", "-q", "--template="], cwd=self.work / "sub", check=True)
+        (self.work / "sub/.git/index").write_text("damaged")
+        with patch("xova_scan.presence.finish._dates", wraps=finish._dates) as dates:
+            finish._now(self.client)
+        dates.assert_called()
         self.run_command("claude-code", "git status")
         self.assertEqual(self.stop(), "done")
         self.write(name="sub/b.py", text="three")
         self.assertEqual(self.stop(), "block")
+        with patch("xova_scan.presence.finish.os.walk", return_value=[(os.fsencode(self.work / "sub"), [], [b"b.py"] * 20_001)]):
+            self.assertEqual(finish._now(self.client), "unknown")
 
     def test_an_unclear_or_background_result_is_not_proof(self):
         self.write()
