@@ -1,0 +1,329 @@
+"""Say what an AI coding tool's command is about to do. Nothing here runs a command.
+
+This is a reader, not a sandbox. It names a command as harmless only when it recognizes every part of it.
+Anything else is "other", so a person decides. A project's own tests and scripts can do whatever the project says.
+"""
+
+import re
+from pathlib import Path, PurePosixPath
+
+from .scope import RESTRICTED
+
+# The registry's kinds of work, with the actions each may be. Both programs must agree on this table.
+KINDS = {
+    "write": ("create", "edit"), "look": ("execute", "read"), "check": ("execute",), "save": ("execute",),
+    "install": ("execute",), "send": ("execute",), "web": ("external",), "helper": ("delegate",),
+    "tool": ("unknown",), "danger": ("execute",), "other": ("execute", "unknown"),
+}
+ANSWERS = ("allow", "ask", "approval", "deny")
+NEVER_AUTOMATIC = ("install", "send", "tool", "other")
+MAX_COMMAND = 32 * 1024
+
+_QUIET = re.compile(r"(?:2>&1|[12&]?>\s*/dev/null)(?=[\s;|&)]|$)")
+# A quoted message that coding tools often pass this way. The shell uses its text exactly as written.
+_MESSAGE = re.compile(r""""\$\(cat <<'(\w+)'\n.*?\n\1\n\s*\)\"""", re.S)
+_INNER = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd"}
+_RUNNERS = {"python", "python3", "node", "perl", "ruby", "php", "osascript"} | _SHELLS
+_WRAPPERS = {"command", "env", "exec", "nice", "nohup", "time", "builtin", "caffeinate", "timeout", "xargs", "stdbuf"}
+_READERS = {"ls", "pwd", "cat", "head", "tail", "wc", "nl", "stat", "du", "basename", "dirname", "which", "echo", "true"}
+_ERASERS = {"shred", "srm", "mkfs", "dd", "diskutil", "fdisk", "format", "shutdown", "reboot", "halt", "killall",
+            "sudo", "doas", "su", "csrutil", "spctl", "truncate"}
+_PROTECTED = re.compile(r"\.claude/settings|\.claude/rules/xova|\.codex/(?:hooks|config|rules)|\.cursor/hooks|"
+                        r"\.cursor/rules/xova|\.git/hooks|core\.hookspath|/ClaudeCode/managed-settings", re.I)
+_OFF = re.compile(r"--dangerously-|--yolo\b|bypassPermissions|disableAllHooks|--no-verify\b|^(?:HUSKY=0|HUSKY_SKIP_HOOKS=|SKIP=)")
+_ERASE_SQL = re.compile(r"\b(?:drop\s+(?:table|database|schema)|truncate\s+(?:table\s+)?\w|delete\s+from)\b", re.I)
+_DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "sqlcmd", "duckdb"}
+_REMOTE = {"curl", "wget", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "gh", "glab", "vercel", "netlify", "firebase", "aws",
+           "gcloud", "gsutil", "az", "kubectl", "helm", "terraform", "tofu", "pulumi", "heroku", "fly", "flyctl", "wrangler",
+           "docker", "podman", "twine", "railway", "supabase", "mail", "sendmail"}
+_ERASE_WORD = re.compile(r"(?:delete|destroy|purge|prune|unpublish|terminate|rm|rb|uninstall)(?:-[a-z-]+)?")
+_PACKAGES = {"npm", "pnpm", "yarn", "bun"}
+_SCRIPTS = {"test", "tests", "lint", "build", "typecheck", "type-check", "check", "format", "unit", "coverage"}
+_CHECKS = {"pytest", "mypy", "pyright", "ruff", "flake8", "black", "tsc", "eslint", "prettier", "jest", "vitest", "tox", "nox"}
+_SUBCHECKS = {"go": {"test", "vet", "build", "fmt"}, "cargo": {"test", "check", "build", "clippy", "fmt"},
+              "dotnet": {"test", "build", "format"}, "swift": {"test", "build"}, "mvn": {"test", "verify", "compile"},
+              "make": {"test", "tests", "check", "lint", "build"}, "gradle": {"test", "check", "build"},
+              "gradlew": {"test", "check", "build"}}
+_INSTALLS = {"pip": {"install", "download"}, "pip3": {"install", "download"}, "uv": {"add", "sync", "pip", "tool"},
+             "poetry": {"add", "install"}, "brew": {"install", "upgrade", "tap"}, "cargo": {"install", "add"},
+             "go": {"get", "install"}, "gem": {"install"}, "bundle": {"install"}, "apt": {"install"}, "apt-get": {"install"},
+             "dotnet": {"add", "tool"}, "composer": {"require", "install"}, "choco": {"install"}, "winget": {"install"},
+             **{name: {"install", "i", "add", "ci", "update", "upgrade", "link"} for name in _PACKAGES}}
+_GIT_LOOK = {"status", "log", "diff", "show", "ls-files", "rev-parse", "blame", "shortlog", "describe"}
+_GIT_FLAGS = re.compile(r"-(?:\d+|n|n\d+|s|sb|p|b|w|a|v|vv)|--(?:stat|short|branch|porcelain|oneline|graph|all|cached|staged|check|"
+                        r"name-only|name-status|numstat|shortstat|patch|decorate|show-toplevel|abbrev-ref|no-color|list|"
+                        r"merged|no-merged|show-current|others|exclude-standard|max-count=\d+|since=[\w .-]+)")
+
+
+
+
+def read(text):
+    """Split a command line into its programs. The second value is False when any part was not fully understood."""
+    parts, words, word, clear, i = [], [], None, True, 0
+
+    def finish(connector=None):
+        nonlocal words, word
+        if word is not None:
+            words.append(word)
+            word = None
+        if connector is not None:
+            if words:
+                parts.append((words, connector))
+            words = []
+
+    while i < len(text):
+        c = text[i]
+        if word is None:
+            quiet = _QUIET.match(text, i)
+            if quiet:
+                i = quiet.end()
+                continue
+        if c == "\\":
+            if i + 1 >= len(text):
+                return parts + ([(words, "")] if words else []), False
+            if text[i + 1] != "\n":
+                word = (word or "") + text[i + 1]
+            i += 2
+            continue
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                clear, end = False, len(text)
+            word = (word or "") + text[i + 1:end]
+            i = end + 1
+            continue
+        if c == '"':
+            word, i = word or "", i + 1
+            while i < len(text) and text[i] != '"':
+                if text[i] == "\\" and i + 1 < len(text) and text[i + 1] in '"\\$`\n':
+                    i += 1
+                elif text[i] in "$`":
+                    clear = False
+                word += text[i]
+                i += 1
+            clear &= i < len(text)
+            i += 1
+            continue
+        if c in " \t\r":
+            finish()
+        elif c in ";\n":
+            finish(";")
+        elif c in "&|":
+            double = text[i:i + 2] == c * 2
+            clear &= double or c == "|"
+            finish("|" if c == "|" and not double else ";")
+            i += double
+        elif c in "$`<>(){}#!" and not (c in "{}!#" and word is not None):
+            # Substitution, redirection and grouping. Keep reading, so a dangerous part is still found inside.
+            clear = False
+            finish(";" if c in "`()" else None)
+        else:
+            word = (word or "") + c
+        i += 1
+    finish("")
+    return parts, clear
+
+
+def _name(word):
+    return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+
+def _letters(flag, taking=""):
+    """The options inside a joined group such as -am, up to the first one that takes a value."""
+    found = ""
+    for letter in flag[1:]:
+        found += letter
+        if letter in taking:
+            break
+    return found
+
+
+def inside(value, cwd, root):
+    """A plain path in the work folder that is neither hidden nor likely to hold a secret."""
+    if value in (".", "./"):
+        return True
+    path = PurePosixPath(value)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(root)
+        except ValueError:
+            return False
+    pieces = [piece for part in path.parts for piece in part.split(":")]
+    if (not re.fullmatch(r"[A-Za-z0-9_./@^~{}: +,=-]+", value) or value.startswith("~")
+            or any(piece == ".." or piece.startswith(".") or RESTRICTED.search(piece) for piece in pieces if piece)):
+        return False
+    try:
+        return (Path(cwd) / value).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _git(args, cwd, root):
+    plain = True
+    while args and args[0].startswith("-"):
+        # Options before the subcommand can load other settings, so the command is never "just looking".
+        plain = args[0] == "--no-pager" and plain
+        args = args[2 if args[0] in ("-c", "-C") else 1:]
+    if not args:
+        return "other"
+    sub, rest = args[0], args[1:]
+    flags = [a for a in rest if a.startswith("-") and a != "--"]
+    values = [a for a in rest if not a.startswith("-")]
+    joined = "".join(_letters(f, "mFCct") for f in flags if not f.startswith("--"))
+    if sub == "push":
+        lost = any(f.startswith(("--force", "--mirror", "--delete", "--prune")) for f in flags)
+        return "danger" if lost or set("fd") & set(joined) or any(v[:1] in "+:" for v in values) else "send"
+    if sub == "commit":
+        if "n" in joined or "--no-verify" in flags:
+            return "danger"
+        return "save" if plain and "--amend" not in flags else "other"
+    if (sub in ("clean", "filter-branch", "filter-repo", "update-ref") or sub == "reset" and {"--hard", "--merge", "--keep"} & set(flags)
+            or sub in ("branch", "tag") and (set("dDfM") & set(joined) or {"--delete", "--force"} & set(flags))
+            or sub in ("stash", "reflog", "worktree", "remote") and values[:1] and values[0] in ("drop", "clear", "expire", "delete", "remove", "rm")
+            or sub == "gc" and any(f.startswith("--prune") for f in flags)
+            or sub == "restore" and "--staged" not in flags
+            or sub == "checkout" and ("--" in rest or "." in values or "f" in joined or "--force" in flags)
+            or sub == "switch" and ("f" in joined or {"--force", "--discard-changes"} & set(flags))):
+        return "danger"
+    if not plain:
+        return "other"
+    if sub == "add" or sub == "restore" or sub == "switch" or sub == "checkout" and "b" in joined:
+        return "save" if "f" not in joined and "--force" not in flags else "other"
+    looking = sub in _GIT_LOOK or sub == "branch" and not values or sub in ("stash", "worktree") and values == ["list"]
+    if looking and all(_GIT_FLAGS.fullmatch(f) for f in flags) and all(inside(v, cwd, root) for v in values if v != "list"):
+        return "look"
+    return "other"
+
+
+def _look(program, args, cwd, root):
+    """Reading ordinary work files, with only simple options."""
+    if program in ("echo", "true", "pwd"):
+        return True
+    flags = [a for a in args if a.startswith("-") and len(a) > 1]
+    values = [a for a in args if not a.startswith("-")]
+    if program == "sed":
+        return (flags == ["-n"] and len(values) == 2 and bool(re.fullmatch(r"\d+(?:,(?:\d+|\$))?p", values[0]))
+                and inside(values[1], cwd, root))
+    if program in ("grep", "rg"):
+        allowed = r"-[ivnlcwEFoqhH]+|-[ABCm]\d*|--(?:files|count|ignore-case|line-number|fixed-strings|glob=[\w*./-]+|type=\w+)"
+        if not all(re.fullmatch(allowed, f) for f in flags):
+            return False
+        numbers = sum(bool(re.fullmatch(r"-[ABCm]", f)) for f in flags)
+        values = [v for v in values if not (numbers and v.isdecimal())]
+        return all(inside(v, cwd, root) for v in values[0 if "--files" in flags else 1:])
+    if program in ("head", "tail"):
+        values = [v for v in values if not v.isdecimal()]
+    return (all(re.fullmatch(r"-[A-Za-z0-9]{1,6}", f) for f in flags) and all(inside(v, cwd, root) for v in values))
+
+
+def _one(words, cwd, root, depth):
+    """Every kind of work that one program and its options amount to."""
+    kinds = set()
+    if any(_OFF.search(w) for w in words):
+        kinds.add("danger")
+    while words and _ASSIGN.match(words[0]):
+        kinds.add("other")  # A setting can change what the program does.
+        words = words[1:]
+    if not words:
+        return kinds or {"other"}
+    program, args = _name(words[0]), words[1:]
+    if "/" in words[0] and not re.fullmatch(r"\./(?:gradlew|mvnw)|/(?:usr/)?bin/[a-z0-9]+", words[0]):
+        kinds.add("other")  # A program from an unusual place may only share the name.
+    if program in _WRAPPERS:
+        rest = list(args)
+        while rest and (rest[0].startswith("-") or _ASSIGN.match(rest[0]) or rest[0][:1].isdigit()):
+            rest.pop(0)
+        return kinds | {"other"} | (_one(rest, cwd, root, depth) if rest else set())
+    if program == "eval":
+        return kinds | {"other"} | (kinds_of(" ".join(args), cwd, root, depth + 1) if depth < 3 else set())
+    if program in _SHELLS:
+        kinds.add("other")
+        flag = next((n for n, a in enumerate(args) if re.fullmatch(r"-[a-z]*c|/c|-Command", a)), None)
+        if flag is not None and depth < 3:
+            kinds |= kinds_of(" ".join(args[flag + 1:flag + 2]), cwd, root, depth + 1)
+        return kinds
+    if program != "git" and program not in _READERS and any(_PROTECTED.search(a) for a in args):
+        kinds.add("danger")
+    if program == "git":
+        if args[:1] == ["config"] and any(_PROTECTED.search(a) for a in args):
+            return kinds | {"danger"}
+        return kinds | {_git(args, cwd, root)}
+    if program == "rm":
+        letters = "".join(_letters(a) for a in args if a.startswith("-") and not a.startswith("--"))
+        hard = set("rRf") & set(letters) or {"--recursive", "--force"} & set(args)
+        return kinds | {"danger" if hard or any(not inside(a, cwd, root) for a in args if not a.startswith("-")) else "other"}
+    if program in _ERASERS or program.startswith("mkfs"):
+        return kinds | {"danger"}
+    if program in ("chmod", "chown") and any(a.startswith("-") and "R" in a or a in ("777", "a+rwx") for a in args):
+        return kinds | {"danger"}
+    if program == "crontab" and "-r" in args or program == "find" and "-delete" in args:
+        return kinds | {"danger"}
+    if program == "find":
+        run = next((n for n, a in enumerate(args) if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
+        return kinds | {"other"} | (_one(args[run + 1:], cwd, root, depth) if run is not None and args[run + 1:] else set())
+    if program in _DATABASES:
+        return kinds | {"danger" if any(_ERASE_SQL.search(a) for a in args) else "other"}
+    if program in ("xova-presence", "xova-file-tools"):
+        return kinds | {"look" if args in (["status"], ["privacy"]) else "danger"}
+    first = next((a for a in args if not a.startswith("-")), "")
+    if program in _REMOTE or program in _PACKAGES and first in ("publish", "unpublish", "deprecate", "login"):
+        return kinds | {"danger" if any(_ERASE_WORD.fullmatch(a) for a in args) else "send"}
+    if program in ("npx", "bunx", "uvx") or program in _PACKAGES and first in ("dlx", "exec", "create", "x"):
+        return kinds | {"install"}  # These fetch a program and run it.
+    if first in _INSTALLS.get(program, ()):
+        return kinds | {"install"}
+    if program in ("python", "python3") and args[:1] == ["-m"] and len(args) > 1:
+        if args[1] in ("pip", "ensurepip"):
+            return kinds | {"install"}
+        if args[1] in ("pytest", "unittest", "mypy", "ruff", "compileall", "black"):
+            return kinds | {"check"}
+    if program in _PACKAGES:
+        script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
+        return kinds | {"check" if script.split(":")[0] in _SCRIPTS else "other"}
+    if program in _CHECKS or first in _SUBCHECKS.get(program.removesuffix("w") if program == "mvnw" else program, ()):
+        return kinds | {"check"}
+    if program == "cd":
+        return kinds | {"look" if len(args) == 1 and inside(args[0], cwd, root) else "other"}
+    if program in _READERS | {"grep", "rg", "sed"} and _look(program, args, cwd, root):
+        return kinds | {"look"}
+    return kinds | {"other"}
+
+
+def kinds_of(command, cwd, root, depth=0):
+    """Every kind of work in a command line. The caller applies the strictest answer among them."""
+    if type(command) is not str or not command.strip() or len(command) > MAX_COMMAND or "\x00" in command:
+        return {"other"}
+    command = _MESSAGE.sub("message", command)
+    parts, clear = read(command)
+    kinds = set() if clear and parts else {"other"}
+    if not clear and _PROTECTED.search(command):
+        kinds.add("danger")  # Redirection can write over XOVA's own checks without naming a writing program.
+    if not clear and depth < 3:
+        for inner in _INNER.findall(command):
+            kinds |= kinds_of("".join(inner), cwd, root, depth + 1) & {"danger"}
+    fetched = False
+    for words, connector in parts:
+        kinds |= _one(words, cwd, root, depth)
+        program = _name(words[0])
+        # Running whatever a web address returns, before anyone can read it.
+        if fetched and program in _RUNNERS | {"sudo"}:
+            kinds.add("danger")
+        fetched = connector == "|" and (fetched or program in ("curl", "wget"))
+    return kinds
+
+
+def strictest(kinds, coding):
+    """The one kind whose answer decides. Among equal answers, the more serious kind is reported."""
+    order = ("danger", "send", "install", "other", "tool", "web", "write", "save", "check", "helper", "look")
+    return max(kinds, key=lambda kind: (ANSWERS.index(coding[kind]), -order.index(kind)))
+
+
+PATCH = re.compile(r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
+
+
+def patched(text):
+    """The files named in a Codex patch, and whether it deletes any."""
+    found = PATCH.findall(text) if type(text) is str else []
+    return [name for _, name in found], any(what == "Delete File" for what, _ in found), all(what == "Add File" for what, _ in found)

@@ -31,8 +31,22 @@ def compile_table(policy):
         if connection == "offline" and (action != "read" or decision != "allow" or not policy["offline_read"]):
             return {"decision": "deny", "reason": "online_required"}
         return {"decision": decision, "reason": "rule_" + action}
-    return {c: {z: {a: entry(a, z, c) for a in policy["rules"]} for z in ("work", "restricted", "outside")}
-            for c in ("online", "offline")}
+    table = {c: {z: {a: entry(a, z, c) for a in policy["rules"]} for z in ("work", "restricted", "outside")}
+             for c in ("online", "offline")}
+    if "coding" in policy:
+        def answer(kind, connection):
+            decision = policy["coding"][kind]
+            if policy["mode"] == "observe":
+                return {"decision": "observe", "reason": "would_" + decision}
+            if connection == "offline" and not (kind == "look" and policy["offline_read"] and decision == "allow"):
+                return {"decision": "deny", "reason": "online_required"}
+            return {"decision": decision, "reason": "kind_" + kind}
+        table["coding"] = {c: {k: answer(k, c) for k in policy["coding"]} for c in ("online", "offline")}
+    return table
+
+
+CODING = {"write": "allow", "look": "allow", "check": "allow", "save": "allow", "install": "ask", "send": "approval",
+          "web": "ask", "helper": "allow", "tool": "ask", "danger": "deny", "other": "ask"}
 
 
 class Registry:

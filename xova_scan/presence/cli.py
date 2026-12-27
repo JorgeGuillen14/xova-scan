@@ -52,7 +52,13 @@ def parser():
     retire = commands.add_parser("retire", help="Revoke this enrollment and forget the local signing key")
     retire.add_argument("--confirm", action="store_true", required=True)
     commands.add_parser("trial", help="Test one real read and one blocked delete on a disposable file")
-    commands.add_parser("hook", help="Claude Code PreToolUse input on standard input")
+    hook = commands.add_parser("hook", help="Answer an AI coding tool before it acts. The tool runs this itself.")
+    hook.add_argument("--tool", choices=("claude-code", "codex", "cursor"), default="claude-code")
+    connect = commands.add_parser("connect", help="Connect your AI coding tools in this work folder to the approved rules")
+    connect.add_argument("tools", nargs="*", help="claude-code, codex or cursor. Leave empty for every tool XOVA finds")
+    connect.add_argument("--yes", action="store_true", help="Agree to the listed changes without a question")
+    disconnect = commands.add_parser("disconnect", help="Take XOVA's rules and checks out of your AI coding tools")
+    disconnect.add_argument("tools", nargs="*", help="Leave empty for every connected tool")
     settings = commands.add_parser("integration-settings", help="Print local work tool settings for explicit review")
     settings.add_argument("--include-guard", action="store_true",
                           help="Include a blocking Claude Code hook. Requires a current Govern or Autopilot policy.")
@@ -191,6 +197,33 @@ def _tool(args, client, content):
     return _result(result, {"executed": 0, "blocked": 3, "pending": 4}.get(result.get("status"), 1))
 
 
+def _connect(args, client):
+    from . import connect
+    from .wire import require
+    require(set(args.tools) <= set(connect.NAMES), "Choose from claude-code, codex and cursor")
+    if args.command == "disconnect":
+        return _result({"disconnected": connect.disconnect(client, args.tools or None)})
+    client.poll()
+    client.cached()
+    folder = client.scope.directory
+    tools = args.tools or connect.found(folder)
+    require(tools, "No supported AI coding tool was found. Name one, for example: xova-presence connect codex")
+    if not args.yes:
+        print(f"XOVA will change these files in {folder}:", file=sys.stderr)
+        for tool in tools:
+            print(f"  {connect.NAMES[tool]}: {connect.RULES[tool]} (the approved rules) and {connect.SETTINGS[tool]} "
+                  "(a check before each action)", file=sys.stderr)
+        print("Your own words and settings stay. XOVA keeps its part up to date until you run: xova-presence disconnect",
+              file=sys.stderr)
+        require(sys.stdin.isatty(), "Add --yes to agree without a question")
+        require(input("Connect these tools? (yes/no) ").strip().lower() in ("y", "yes"), "Nothing was changed")
+    client.vault.put("tools", sorted({*client.vault.get("tools", []), *tools}))
+    report = connect.refresh(client)
+    client.poll()
+    return _result({"connected": report, "possible_conflicts": connect.conflicts(folder),
+                    "notice": "Restart open AI sessions. Codex also asks you to trust the new check. Type /hooks in Codex to do that."})
+
+
 def _execute(args, argv, updated):
     if args.command == "privacy":
         return _result({"classes": NOTICE, "notice": PRIVACY, "optional_github_check": GITHUB_NOTICE})
@@ -214,7 +247,7 @@ def _execute(args, argv, updated):
         return _enroll(args, directory)
     if command == "hook":
         from .hook import run
-        return run(directory, pilot, sys.stdin.buffer)
+        return run(directory, pilot, sys.stdin.buffer, args.tool)
     if command in ("tray", "window"):
         from . import desktop
         return desktop.run(directory, pilot, tray=command == "tray")
@@ -260,6 +293,8 @@ def _execute(args, argv, updated):
                 return _result(services.integration_settings(directory, pilot=pilot, guard=args.include_guard))
             elif command == "service-files":
                 return _definition(args, client)
+            elif command in ("connect", "disconnect"):
+                return _connect(args, client)
             elif command == "tool":
                 return _tool(args, client, content)
             elif command == "verify-change":
@@ -288,8 +323,10 @@ def main(argv=None, *, updated=False):
         return _execute(args, argv, updated)
     except Exception as exc:
         if args.command == "hook":
-            return _result({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                            "permissionDecisionReason": "XOVA could not verify the installation and work policy."}})
+            message = "XOVA could not verify the installation and work policy."
+            return _result({"permission": "deny", "user_message": message, "agent_message": message} if args.tool == "cursor"
+                           else {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                        "permissionDecisionReason": message}})
         if isinstance(exc, ImportError):
             message = "Install the signed Presence package with its required extras."
         elif isinstance(exc, OSError):

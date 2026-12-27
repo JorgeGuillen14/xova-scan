@@ -7,6 +7,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import GITHUB_NOTICE, NOTICE, PRIVACY, __version__, transport
+from .commands import ANSWERS, KINDS, NEVER_AUTOMATIC
 from .discover import changes, discover
 from .scope import Scope, root_info
 from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, QueueFault, now
@@ -34,7 +35,8 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
     require(version >= prior and issued <= at + 300 and 0 < expires - issued <= 86400
             and at < expires, "Expired or downgraded policy", 403)
     definition = fields(message["policy"], "name", "mode", "cache_seconds", "offline_read",
-                        "suspend_on_bypass", "suspend_on_risk", "control", "obligation", "rules")
+                        "suspend_on_bypass", "suspend_on_risk", "control", "obligation", "rules",
+                        optional=("coding", "told"))
     label(definition["name"])
     for name in ("control", "obligation"):
         if definition[name] != "":
@@ -50,10 +52,32 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
         require(configured in ("allow", "deny", "approval")
                 and (action in ("read", "create", "edit") or configured == "deny")
                 and (action != "edit" or configured != "allow"), "Unsupported permission in work policy", 403)
+    coding = definition.get("coding")
+    if "coding" in definition:
+        fields(coding, *KINDS)
+        require(all(answer in ANSWERS for answer in coding.values()) and coding["danger"] == "deny"
+                and all(coding[kind] != "allow" for kind in NEVER_AUTOMATIC), "Unsupported permission in work policy", 403)
+    if "told" in definition:
+        require(type(definition["told"]) is list and 0 < len(definition["told"]) <= 40, "Unsupported rules in work policy", 403)
+        for rule in definition["told"]:
+            fields(rule, "id", "text", "source")
+            for name, limit in (("id", 200), ("text", 500), ("source", 200)):
+                label(rule[name], limit)
     # The signed table must describe exactly the human-reviewed policy. Do not
     # execute an inconsistent compilation, even if it bears a registry signature.
-    matrix = fields(message["matrix"], "online", "offline")
-    for connection, zones in matrix.items():
+    matrix = fields(message["matrix"], "online", "offline", *(("coding",) if coding else ()))
+    if coding:
+        for connection, answers in fields(matrix["coding"], "online", "offline").items():
+            for kind, rule in fields(answers, *KINDS).items():
+                if mode == "observe":
+                    expected = {"decision": "observe", "reason": "would_" + coding[kind]}
+                elif connection == "offline" and not (kind == "look" and definition["offline_read"] and coding[kind] == "allow"):
+                    expected = {"decision": "deny", "reason": "online_required"}
+                else:
+                    expected = {"decision": coding[kind], "reason": "kind_" + kind}
+                require(rule == expected, "Decision table differs from the approved policy", 403)
+    for connection in ("online", "offline"):
+        zones = matrix[connection]
         fields(zones, *ZONES)
         for zone, actions in zones.items():
             fields(actions, *ACTIONS)
@@ -198,6 +222,7 @@ class Client:
         if len(current) != len(requests):
             self.vault.put("approvals", current)
         if result["state"] in ("revoked", "rejected"):
+            self._disconnect()
             self.vault.put("private", None)
             self.vault.put("next_private", None)
             self.vault.put("scope", None)
@@ -206,6 +231,15 @@ class Client:
         self.vault.put_current("server_time", result["now"])
         self.vault.put_current("last_contact", now())
         self.vault.put_current("error", None)
+
+    def _disconnect(self):
+        """An offboarded person keeps their files without XOVA's rules or checks in them."""
+        if self.vault.get("tools"):
+            from .connect import disconnect
+            try:
+                disconnect(self)
+            except Exception:
+                self.vault.put("last_event", "Offboarded. Remove the XOVA parts from your AI tool settings.")
 
     def exchange(self, kind, body, *, key=None):
         identity = self.identity
@@ -251,6 +285,10 @@ class Client:
             # Keep receiving revocation and suspension. Withdraw acknowledgement
             # of enforcement until the device can account for its own reports.
             body["policy"] = 0
+        # Only a registry that already sent this kind of policy understands the report.
+        described = ((self.vault.get("bundle") or {}).get("message") or {}).get("policy") or {}
+        if self.vault.get("tools_report") and ("coding" in described or "told" in described):
+            body["tools"] = self.vault.get("tools_report")
         if self.identity.get("repository_check") == "github_origin":
             # A transient mismatch observed offline must reach the organization
             # even when the local configuration changes back before reconnect.
@@ -423,6 +461,10 @@ class Client:
         except transport.Disconnected:
             online = False
         if self.vault.get("state") == "active":
+            from .connect import refresh
+            before = self.vault.get("tools_report")
+            if refresh(self) != before and online and before is not None:
+                self.poll()
             if self.scan(force=force) and online:
                 self.flush_current()
         return online
@@ -462,5 +504,5 @@ class Client:
                 "archived": archived, "archived_bytes": size,
                 "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,
                 "queued": queued, "queue_needs_attention": queued is None, "unreported_losses": losses,
-                "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "tools": self.vault.get("tools_report", {}), "requests": pending, "privacy": NOTICE.get(info.get("class")),
                 "notice": PRIVACY + (" " + GITHUB_NOTICE if checked else ""), "storage": "private pilot file" if self.vault.pilot else "OS credential store"}
