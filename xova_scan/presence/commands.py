@@ -9,6 +9,7 @@ import re
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
+from .options import understood
 from .scope import RESTRICTED
 
 # The registry's kinds of work, with the actions each may be. Both programs must agree on this table.
@@ -56,6 +57,8 @@ _NOT_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--no-r
             "--list-tests", "--listenvs", "--listenvs-all", "--list-sessions", "--showconfig", "--notest", "--fail-never", "-fn", "--ignore-errors",
             "--keep-going", "--no-fail"}
 _NOT_RUN_SHORT = {"go": {"-c", "-n", "-list"}, "tox": {"-l", "-n", "-a"}, "nox": {"-l"}, "dotnet": {"-t"}}
+_SHELL_ITSELF = {"exit", "return", "exec", "logout", "alias", "unalias", "set", "unset", "export", "source", ".", "eval", "trap", "hash", "enable",
+                 "shopt", "setopt", "unsetopt", "function", "typeset", "declare", "local", "readonly", "builtin", "command"}
 _KEEPS_FILES = {"mypy", "pyright", "flake8", "ruff", "eslint"} | _READERS
 _SUBCHECKS = {"go": {"test", "vet", "build", "fmt"}, "cargo": {"test", "check", "build", "clippy", "fmt"},
               "dotnet": {"test", "build", "format"}, "swift": {"test", "build"}, "mvn": {"test", "verify", "compile"},
@@ -158,10 +161,6 @@ def _protected(arg):
         path = posixpath.normpath(value.replace("\\", "/"))
         if _PROTECTED.search(value) or _PROTECTED.search(path):
             return True
-        # The shell can fill in a pattern such as .cl*/settings*.
-        if any(re.search(r"[*?\[{]", piece) and piece.startswith(".") and any(fnmatch(name, piece.lower()) for name in _HIDDEN)
-               for piece in path.split("/")):
-            return True
     return False
 
 
@@ -198,6 +197,15 @@ def inside(value, cwd, root):
 def _checking(program, args, cwd, root):
     """A checking tool that stays in the work folder and does nothing but check, as far as its command line says."""
     values = [a for a in args if not a.startswith("-")]
+    if program == "pytest":
+        # "-p no:NAME" only leaves a plugin out. Any other -p loads a module by name.
+        args = [a for n, a in enumerate(args) if not (a == "-p" and args[n + 1:n + 2] and args[n + 1].startswith("no:"))]
+    if not understood(program, args):
+        return False
+    # The shell can fill in a pattern such as .cl*/settings*.
+    if any(re.search(r"[*?\[{]", piece) and piece.startswith(".") and any(fnmatch(name, piece.lower()) for name in _HIDDEN)
+           for value in values for piece in value.split("/")):
+        return False
     for arg in args:
         value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else re.sub(r"^-[A-Za-z](?=[/~.])", "", arg)
         if _LOADS.fullmatch(arg) or value.startswith("~") or ".." in re.split(r"[\\/]", value):
@@ -209,9 +217,11 @@ def _checking(program, args, cwd, root):
                 return False
         except (OSError, RuntimeError, ValueError):
             return False
-    if program == "pytest" and any(a == "-p" and not b.startswith("no:") or a.startswith("-p") and a != "-p" and not a.startswith("-pno:")
-                                   for a, b in zip(args, [*args[1:], ""])):
-        return False  # -p loads any module by name.
+    if program == "vitest" and values[:1] and values[0] in ("list", "init", "bench", "dev", "watch", "related"):
+        return False
+    if program == "swift" and "list" in values or program == "tox" and values[:1] and values[0] not in ("run", "r", "p", "run-parallel") and (
+            args[0] == values[0]):
+        return False
     if program in _BY_NAME:
         known = _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program))
         return all("=" not in v and v.split(":")[-1] in known for v in values)
@@ -228,10 +238,43 @@ def _further(words):
     return "install" if "install" in pieces else "other"
 
 
+def _script_named(args):
+    """The project script a package tool is asked to run."""
+    words, skip = [], False
+    for arg in args:
+        if not skip and not arg.startswith("-"):
+            words.append(arg)
+        skip = not skip and arg in ("--filter", "--workspace", "-w", "--prefix")
+    return (words[1] if words[:1] == ["run"] and words[1:] else words[0]) if words else ""
+
+
 def _script(name):
     """A project script whose name says that it only checks or builds."""
     pieces = re.split(r"[:_.-]", name.lower())
     return (name.split(":")[0] in _SCRIPTS) and not _BEYOND & set(pieces)
+
+
+_GIT_DANGER = {"push": ("--force", "--force-with-lease", "--mirror", "--delete", "--prune", "--no-verify"), "commit": ("--no-verify",),
+               "reset": ("--hard", "--merge", "--keep"), "restore": ("--worktree",), "switch": ("--force", "--discard-changes"),
+               "checkout": ("--force",), "branch": ("--delete", "--force"), "tag": ("--delete", "--force"), "gc": ("--prune",)}
+# For saving work: letters that stand alone, letters that take a value, and long options. Any other option goes to a person.
+_GIT_SAVE = {"commit": ("asvqe", "mS", """message all allow-empty allow-empty-message signoff quiet verbose author date trailer gpg-sign no-gpg-sign
+                         fixup squash no-edit"""),
+             "add": ("AupvNn", "", "all update patch verbose intent-to-add dry-run"), "restore": ("Sq", "s", "staged quiet source"),
+             "switch": ("qtd", "c", "create track no-track detach quiet guess no-guess"), "checkout": ("qt", "b", "track no-track quiet")}
+
+
+def _whole(sub, flag):
+    """Git accepts a shortened option. Read one as the dangerous option it could stand for."""
+    name = flag.partition("=")[0]
+    if not name.startswith("--") or len(name) < 3 or name[2:] in _GIT_SAVE.get(sub, ("", "", ""))[2].split():
+        return flag
+    return next((full for full in _GIT_DANGER.get(sub, ()) if full.startswith(name)), flag)
+
+
+def _saves(sub, flags):
+    alone, taking, names = _GIT_SAVE[sub]
+    return all(f.partition("=")[0][2:] in names.split() if f.startswith("--") else not set(_letters(f, taking)) - set(alone + taking) for f in flags)
 
 
 def _git(args, cwd, root):
@@ -242,7 +285,7 @@ def _git(args, cwd, root):
         args = args[2 if args[0] in ("-c", "-C") else 1:]
     if not args:
         return "other"
-    sub, rest = args[0], args[1:]
+    sub, rest = args[0], [_whole(args[0], a) for a in args[1:]]
     flags = [a for a in rest if a.startswith("-") and a != "--"]
     values = [a for a in rest if not a.startswith("-")]
     joined = "".join(_letters(f, "mFCct") for f in flags if not f.startswith("--"))
@@ -252,10 +295,8 @@ def _git(args, cwd, root):
     if sub == "commit":
         if "n" in joined or "--no-verify" in flags:
             return "danger"
-        # A message read from a file could carry that file's contents out with the next push.
-        if set("Ft") & set(joined) or any(f.startswith(("--file", "--template", "--pathspec-from")) for f in flags):
-            return "other"
-        return "save" if plain and "--amend" not in flags else "other"
+        # A message read from a file could carry that file's contents out with the next push, so that option is not on the list.
+        return "save" if plain and _saves(sub, flags) else "other"
     if (sub in ("clean", "filter-branch", "filter-repo", "update-ref") or sub == "reset" and {"--hard", "--merge", "--keep"} & set(flags)
             or sub in ("branch", "tag") and (set("dDfM") & set(joined) or {"--delete", "--force"} & set(flags))
             or sub in ("stash", "reflog", "worktree", "remote") and values[:1] and values[0] in ("drop", "clear", "expire", "delete", "remove", "rm")
@@ -267,8 +308,7 @@ def _git(args, cwd, root):
     if not plain:
         return "other"
     if sub == "add" or sub == "restore" or sub == "switch" or sub == "checkout" and "b" in joined:
-        moved = sub == "switch" and "C" in joined or any(f.startswith(("--force", "--pathspec-from")) for f in flags)
-        return "save" if "f" not in joined and not moved else "other"
+        return "save" if _saves(sub, flags) else "other"
     looking = sub in _GIT_LOOK or sub == "branch" and not values or sub in ("stash", "worktree") and values == ["list"]
     if looking and all(_GIT_FLAGS.fullmatch(f) for f in flags) and all(inside(v, cwd, root) for v in values if v != "list"):
         return "look"
@@ -324,7 +364,8 @@ def _one(words, cwd, root, depth):
         if flag is not None and depth < 3:
             kinds |= kinds_of(" ".join(args[flag + 1:flag + 2]), cwd, root, depth + 1)
         return kinds
-    if program != "git" and program not in _READERS and any(map(_protected, args)):
+    searching = program in _READERS | {"grep", "rg", "jq", "diff"} or program == "sed" and args[:1] == ["-n"]
+    if program != "git" and not searching and any(map(_protected, args)):
         kinds.add("danger")
     if program == "git":
         if args[:1] == ["config"] and any(map(_protected, args)):
@@ -360,7 +401,7 @@ def _one(words, cwd, root, depth):
         if args[1] in ("pytest", "unittest", "mypy", "ruff", "compileall", "black"):
             return kinds | {"check" if _checking(args[1], args[2:], cwd, root) else "other"}
     if program in _PACKAGES:
-        script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
+        script = _script_named(args)
         return kinds | {"check" if _script(script) and _checking(program, args, cwd, root) else _further([script])}
     if program in _CHECKS or first in _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), ()) or program in _BY_NAME and first:
         by_name = program in _BY_NAME | {"tox", "nox"}
@@ -401,6 +442,9 @@ def kinds_of(command, cwd, root, depth=0):
 
 def _tested(words, root):
     program, args = _name(words[0]), words[1:]
+    if not understood(args[1] if args[:1] == ["-m"] and args[1:] else program, args[2:] if args[:1] == ["-m"] else args) and (
+            program not in ("uv", "poetry", "pdm", "pipenv", "hatch")):
+        return False
     if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:]:
         return _tested(args[1:], root)
     module = args[:1] == ["-m"] and args[1:]
@@ -417,7 +461,7 @@ def _tested(words, root):
     if program in ("python", "python3"):
         return args[:1] == ["-m"] and args[1:2] in (["pytest"], ["unittest"])
     if program in _PACKAGES:
-        script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
+        script = _script_named(args)
         return script.split(":")[0] in ("test", "tests", "unit", "coverage")
     return program in _TESTS or first in {"test", "tests", "verify"} & _SUBCHECKS.get({"mvnw": "mvn"}.get(program, program), set())
 
@@ -427,7 +471,8 @@ def _after(words):
     program, args = _name(words[0]), words[1:]
     if program == "git":
         return args[:1] in (["add"], ["commit"], ["status"], ["diff"], ["log"])
-    return program in _KEEPS_FILES and not any(a.startswith(("--fix", "--unsafe-fix", "--install")) for a in args) and args[:1] != ["format"]
+    return (program in _READERS or program in _KEEPS_FILES and understood(program, args)) and not (
+        any(a.startswith(("--fix", "--unsafe-fix")) for a in args) or "format" in args)
 
 
 def tested(command, marked=False, root=None):
@@ -443,6 +488,8 @@ def tested(command, marked=False, root=None):
         return False
     mark = parts[-1][0] == ["echo", DONE]
     work = [words for words, _ in (parts[:-1] if mark else parts)]
+    if any(words[0] in _SHELL_ITSELF or _ASSIGN.match(words[0]) for words in work):
+        return False  # These can end the command early or change what a program's name means.
     if marked:
         # The mark must come only from the end of this command. Nothing before it may print something else's text.
         if not mark or command.count(DONE) != 1 or any(DONE in word for words in work for word in words):

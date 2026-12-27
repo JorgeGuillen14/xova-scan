@@ -76,10 +76,16 @@ class CommandTests(unittest.TestCase):
     def test_a_message_hides_nothing_and_protected_files_are_found_however_written(self):
         two = "echo \"$(cat <<'EOF'\na\nEOF\nrm -rf build\ncat <<'EOF'\nb\nEOF\n)\""
         for command in (two, "echo '\"$(cat <<'EOF'\n'; rm -rf x; '\nEOF\n)\"'", "pytest --junitxml=.claude/./settings.local.json",
-                        "pytest --junitxml=.claude/x/../settings.json", "black .claude//settings.json", "prettier --write .cl*/settings*",
-                        "pytest --junitxml=.git/x/../hooks/pre-commit", "tee .co[d]ex/hooks.json"):
+                        "pytest --junitxml=.claude/x/../settings.json", "black .claude//settings.json",
+                        "pytest --junitxml=.git/x/../hooks/pre-commit", "sed -i s/a/b/ .codex/./hooks.json"):
             with self.subTest(command):
                 self.assertIn("danger", self.kinds(command))
+        for command in ("prettier --write .cl*/settings*", "tee .co[d]ex/hooks.json"):
+            self.assertIn("other", self.kinds(command))
+        # Looking for something is never an attempt to change it.
+        for command in ("grep '.*' a.py", "grep -oE 'https?://.*' a.py", "sed 's/.*/x/' a.py", "find . -name '.*' -type f", "rg 'http://.*' src",
+                        "tar czf x.tgz --exclude='.*' src", "npm test -- --testPathPattern='.*'", "jq . .claude/settings.json", "rg core.hooksPath src"):
+            self.assertNotIn("danger", self.kinds(command), command)
         (self.root / ".claude").mkdir()
         self.assertIn("other", kinds_of("black settings.json", str(self.root / ".claude"), str(self.root)))
         for command, kind in (("mvn test deploy", "send"), ("make test install", "install"), ("npm run release", "send")):
@@ -97,6 +103,32 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(tested(command), command)
         for command in ("pytest && git add -A && git commit -m x", "black . && pytest && ruff check .", "make -j4 test", "pytest && npm test"):
             self.assertTrue(tested(command), command)
+
+    def test_a_shortened_or_unknown_option_is_never_routine(self):
+        for command in ("git commit --no-verif -m x", "git commit --no-v -m x", "git restore --staged --workt -- a.py", "git switch --discard main",
+                        "git switch --forc main", "git push --del origin main", "git push --forc", "git push --mirr", "git reset --har"):
+            with self.subTest(command):
+                self.assertIn("danger", self.kinds(command))
+        for command in ("git commit --ame -m x", "git commit --fil=notes.txt", "git commit --interactive", "git add --force x", "git add --pathspec-from-file=x",
+                        "pytest --junitxml=.env", "pytest --basetemp=src", "eslint -o a.py src", "ruff check -o a.py .", "mypy --junit-xml src/a.py src",
+                        "flake8 --output-file=a.py", "make --eva=x test", "make '-E$(info hello)' test", "jest --config='{\"setupFiles\":[]}'", "eslint --rulesdir x"):
+            with self.subTest(command):
+                self.assertIn("other", self.kinds(command))
+        for command in ("git commit --message=x --all", "git add --all", "git commit -am 'x' --signoff", "git switch --create x"):
+            self.assertEqual(self.kinds(command), {"save"}, command)
+        for command in ("pytest -xvs -k 'a or b' --tb=short --lf", "pytest -n4 --maxfail=1 -rA --cov=src", "npm test -- --watchAll=false", "go test -v -race -run TestA ./...",
+                        "cargo test -p core -- --nocapture", "mypy --strict src", "eslint . --ext .ts,.tsx --max-warnings 0", "mvn -q -B test", "gradle test --info",
+                        "tsc --noEmit -p tsconfig.json", "vitest run", "tox -e py312", "dotnet test --no-build", "pnpm --filter web test", "yarn test --coverage"):
+            self.assertEqual(self.kinds(command), {"check"}, command)
+
+    def test_a_command_that_runs_no_tests_is_not_proof(self):
+        from xova_scan.presence.commands import tested
+        for command in ("pytest --setupplan", "pytest --setuponly", "pytest --funcargs", "vitest list", "tox list", "tox config", "swift test list",
+                        "gradle test --test-dry-run", "exit 0 && pytest", "alias pytest=true && pytest", "PATH=x && pytest", "source x && pytest", "jest -u",
+                        "pytest && eslint -o a.py src", "pytest && ruff check -o a.py .", "pytest && ruff --quiet format", "pytest && flake8 --output-file=a.py"):
+            self.assertFalse(tested(command, root=str(self.root)), command)
+        for command in ("npm ci && npm test", "vitest run", "tox -e py312", "pytest -q && ruff check . && mypy src"):
+            self.assertTrue(tested(command, root=str(self.root)), command)
 
     def test_tests_of_something_else_prove_nothing(self):
         from xova_scan.presence.commands import tested

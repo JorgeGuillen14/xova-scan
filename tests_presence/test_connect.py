@@ -136,6 +136,26 @@ class ConnectTests(ConnectCase):
         connect.disconnect(self.client)
         assert self.text(".claude/rules/xova.md") == "My extra line\n" and self.text(".cursor/rules/xova.mdc").endswith("---\n\nMy extra line\n")
 
+    def test_a_persons_words_survive_a_damaged_mark_and_a_replaced_file(self):
+        self.connect()
+        name = ".claude/rules/xova.md"
+        (self.work / name).write_text((self.text(name) + "MY EXTRA LINE\n").replace(connect.START + "\n", ""))
+        (self.work / ".cursor/rules/xova.mdc").write_text("My own cursor words\n")
+        connect.refresh(self.client)
+        text = self.text(name)
+        assert "MY EXTRA LINE" in text and text.count(RULE["text"]) == text.count(connect.START) == text.count(connect.END) == 1
+        cursor = self.text(".cursor/rules/xova.mdc")
+        assert cursor.startswith(connect.CURSOR_HEAD) and "My own cursor words" in cursor and RULE["text"] in cursor
+        self.assertEqual(connect.refresh(self.client)["claude-code"]["rules"], "current")
+
+    def test_a_persons_own_hook_never_looks_like_a_change_by_someone(self):
+        for name in (".claude/settings.local.json", ".codex/hooks.json"):
+            (self.work / name).parent.mkdir()
+            (self.work / name).write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bell"}]}]}}))
+        self.connect()
+        for _ in range(2):
+            self.assertEqual({row["checks"] for row in connect.refresh(self.client).values()}, {"current"})
+
     def test_a_file_that_would_grow_too_large_is_not_changed(self):
         (self.work / "AGENTS.md").write_text("a" * connect.MAX_TEXT)
         self.assertEqual(self.connect("codex")["codex"]["rules"], "blocked")
@@ -275,6 +295,48 @@ class ToolTests(ConnectCase):
         self.assertEqual(attempt("A"), "deny")
         (self.work / "A/a.py").write_text("x")
         self.assertEqual(attempt("A"), "allow")
+        self.registry.requests.clear()
+        (self.work / "A/a.py").write_text("x" * 200_000)
+        self.assertEqual(attempt("A"), "deny")
+        [(request, (_, body))] = self.registry.requests.items()
+        self.registry.requests[request] = ("approved", body)
+        (self.work / "A/a.py").write_text("y" * 200_000)
+        self.assertEqual(attempt("A"), "deny")
+
+    def test_a_push_permission_covers_every_name_in_the_command_and_the_real_address(self):
+        home = self.base / "home"
+        home.mkdir()
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=self.work, check=True, capture_output=True)
+        git("init", "-q", "--template=")
+        (self.work / "a").write_text("1")
+        git("add", "a")
+        git("commit", "-qm", "one")
+        git("remote", "add", "origin", "https://good.example/x.git")
+
+        def change(name):
+            if name == "address":
+                (home / ".gitconfig").write_text('[url "https://elsewhere.example/"]\n\tpushInsteadOf = https://good.example/\n')
+            elif name == "stash":
+                (self.work / "a").write_text(os.urandom(4).hex())
+                git("stash")
+            else:
+                git("commit", "-q", "--allow-empty", "-m", "x")
+                git("update-ref", name, "HEAD")
+                git("reset", "-q", "--soft", "HEAD~1")
+        git("update-ref", "refs/notes/commits", "HEAD")
+        change("stash")
+        with patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home)}):
+            for command, moved in (("git push origin stash:refs/heads/x", "stash"), ("git push origin refs/notes/commits", "refs/notes/commits"),
+                                   ("git push origin main", "address")):
+                with self.subTest(command):
+                    self.registry.requests.clear()
+                    self.assertEqual(self.command("claude-code", command), "deny")
+                    [(request, (_, body))] = self.registry.requests.items()
+                    self.registry.requests[request] = ("approved", body)
+                    change(moved)
+                    self.assertEqual(self.command("claude-code", command), "deny")
 
     def test_a_push_goes_alone_from_its_own_repository(self):
         def git(folder, *args):
@@ -301,7 +363,8 @@ class ToolTests(ConnectCase):
         self.assertEqual(push(), "allow")
 
     def test_searches_helpers_web_and_connected_tools(self):
-        for name, values, expected in (("Grep", {"pattern": "x"}, "allow"), ("Glob", {"pattern": "*.py", "path": "../"}, "deny"),
+        for name, values, expected in (("Grep", {"pattern": "/x/.."}, "allow"), ("Glob", {"pattern": "/etc/**"}, "deny"),
+                                       ("Glob", {"pattern": "../../**/*.pem"}, "deny"), ("Glob", {"pattern": f"{self.work}/**/*.py"}, "allow"), ("Glob", {"pattern": "*.py", "path": "../"}, "deny"),
                                        ("Task", {}, "allow"), ("WebFetch", {"url": "x"}, "ask"), ("mcp__mail__send", {}, "ask"),
                                        ("Surprise", {}, "ask"), ("PowerShell", {"command": "ls"}, "ask"),
                                        ("PowerShell", {"command": "rm -rf ."}, "deny")):
@@ -423,6 +486,28 @@ class FinishTests(ConnectCase):
         self.assertEqual(self.stop(), "block")
         (self.work / "a.py").write_text("good")
         self.assertEqual(self.stop(active=True), "done")
+
+    def test_an_unreadable_file_stops_nothing_and_hides_nothing(self):
+        locked = self.work / "locked"
+        locked.write_text("x")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o600)
+        self.run_command("claude-code", "git status")
+        self.assertEqual(self.stop(), "done")
+        self.write()
+        self.assertEqual(self.stop(), "block")
+        self.run_command("claude-code", "pytest")
+        self.assertEqual(self.stop(active=True), "done")
+        with patch("xova_scan.presence.finish._files", side_effect=OSError):
+            self.write(text="three")
+            self.assertEqual(self.stop(), "block")
+
+    def test_a_project_inside_the_project_counts_too(self):
+        (self.work / "sub/src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "--template="], cwd=self.work / "sub", check=True)
+        (self.work / "sub/src/b.py").write_text("one")
+        self.write(name="sub/src/b.py", text="two")
+        self.assertEqual(self.stop(), "block")
 
     def test_an_unclear_or_background_result_is_not_proof(self):
         self.write()

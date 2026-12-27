@@ -9,12 +9,21 @@ import os
 import stat
 import subprocess
 import time
+from pathlib import Path
 
 from .commands import DONE, tested
 from .connect import RULES, SETTINGS
 from .gateway import Gateway, _hash
 
 SENT_BACK, SESSIONS, LARGE = 2, 20, 4 * 1024 * 1024
+
+
+def git_environment():
+    """Git with the person's own settings, so XOVA sees what their commands will see."""
+    keep = ("PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "SYSTEMROOT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+    return {**{name: os.environ[name] for name in keep if name in os.environ}, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+
+
 STILL = {"look", "check", "save", "web"}  # Kinds of work that leave the project's own files alone.
 
 
@@ -28,24 +37,37 @@ def _content(path, info):
     return f"{info.st_size} {info.st_mtime_ns} {info.st_ctime_ns}"
 
 
-def _files(root):
+def _files(root, depth=0):
     """One value that changes whenever a project file does. Notes do not need tests. None when there is no Git project."""
     if not (root / ".git").exists():
         return None
-    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0"}
-    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "-c", "-o", "--exclude-standard"], env=env, check=True,
+    listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z", "-c", "-o", "--exclude-standard"], env=git_environment(), check=True,
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=10).stdout
     own, found = {*RULES.values(), *SETTINGS.values()}, hashlib.sha256()
     for name in sorted(set(filter(None, listed.split(b"\0")))):
         if os.fsdecode(name) in own or name.lower().endswith((b".md", b".rst")):
             continue
         try:
-            info = os.lstat(os.path.join(os.fsencode(root), name))
-            state = f"{info.st_mode} " + _content(os.path.join(os.fsencode(root), name), info)
-        except FileNotFoundError:
+            path = os.path.join(os.fsencode(root), name)
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode) and depth < 3:  # A project inside this one. Git lists only its folder.
+                state = _files(Path(os.fsdecode(path)), depth + 1) or "folder"
+            else:
+                state = f"{info.st_mode} " + _content(path, info)
+        except (FileNotFoundError, NotADirectoryError):
             state = "gone"
+        except OSError:
+            state = "unreadable"
         found.update(name + b"\0" + state.encode() + b"\n")
     return found.hexdigest()
+
+
+def _now(client):
+    """The files now, None without a Git project, or "unknown". A fault here must never stop ordinary work."""
+    try:
+        return _files(client.scope.directory)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
 
 
 def _row(client, session):
@@ -61,7 +83,7 @@ def _keep(client, identity, row):
 def begin(client, session, kinds, call):
     """Note how the files looked before this session's first action, and what may have changed them since."""
     identity, before = _row(client, session)
-    row = dict(before or {"start": _files(client.scope.directory), "passed": None, "moves": 0, "tests": {}, "back": 0, "last": None})
+    row = dict(before or {"start": _now(client), "passed": None, "moves": 0, "tests": {}, "back": 0, "last": None})
     if kinds and kinds - STILL:
         row["moves"] += 1
     if kinds and "check" in kinds and call:
@@ -82,15 +104,16 @@ def ran(client, tool, data):
                 and not response.get("backgroundTaskId") and response.get("exit_code", 0) == 0 and not response.get("is_error") and tested(command, root=str(client.scope.directory)))
     identity, row = _row(client, data["session_id"])
     if good and row and row["tests"].get(data.get("tool_use_id")) == row["moves"]:
-        _keep(client, identity, {**row, "passed": _files(client.scope.directory)})
+        now = _now(client)
+        _keep(client, identity, {**row, "passed": None if now == "unknown" else now})
     return {}
 
 
 def stop(client, tool, point, data):
     """Send the AI back at most twice in a row. Then let the person decide, and keep the record."""
     identity, row = _row(client, data["session_id"])
-    files = _files(client.scope.directory) if row and row["start"] else None
-    if not files or files == row["start"]:
+    files = _now(client) if row and row["start"] else None
+    if not files or files == row["start"] and (files != "unknown" or not row["moves"]):
         return {}
     proved = files == row["passed"]
     now = ["proved" if proved else "finish", files]

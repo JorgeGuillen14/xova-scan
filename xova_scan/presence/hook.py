@@ -1,15 +1,16 @@
 """Answer an AI coding tool before it acts. An allowed request returns control to the tool's own permission system."""
 
+import hashlib
 import json
-import os
+import re
 import subprocess
 from pathlib import Path
 
 from .client import Client
-from .commands import inside, kinds_of, only_sends, patched, sends_commits
+from .commands import inside, kinds_of, only_sends, patched, read, sends_commits
 from .gateway import HOOKS, Gateway
 from .scope import classify
-from .wire import digest, require
+from .wire import require
 
 MAX_INPUT = 1024 * 1024
 MAPPING = {"Read": "read", "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit", "Write": "create",
@@ -83,7 +84,9 @@ def _work(tool, name, values, cwd, scope):
         zone = next((z for z in ("outside", "restricted") if z in places), "work") if files else "outside"
         return ("execute", "", {"danger"}, zone) if removes else ("create" if creates else "edit", "", {"write"}, zone)
     if name in ("Glob", "Grep"):
-        path = values.get("path")
+        path, wanted = values.get("path"), values.get("pattern") if name == "Glob" else ""
+        if type(wanted) is not str or wanted.startswith(("/", "~", "\\")) and not wanted.startswith(root + "/") or ".." in re.split(r"[\\/]", wanted):
+            return "read", "", {"look"}, "outside"
         return "read", "", {"look"}, "work" if path is None or type(path) is str and inside(path, cwd, root) else "outside"
     action = MAPPING.get(name, "unknown")
     if action in ("read", "create", "edit"):
@@ -104,7 +107,8 @@ def _work(tool, name, values, cwd, scope):
 
 def _commits(folder, command):
     """The repository, its commits and where it sends them. A permission does not cover anything that changes afterwards."""
-    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    from .finish import git_environment
+    env = git_environment()
 
     def ask(*args, check=True):
         done = subprocess.run(["git", "-C", str(folder), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -114,10 +118,14 @@ def _commits(folder, command):
     top = ask("rev-parse", "--show-toplevel", check=False)
     if top is None:
         return None
-    # A push can also name a branch as it was last seen elsewhere.
-    places = ["refs/heads", "refs/tags", *(["refs/remotes"] if "/" in command else [])]
+    settings = ask("config", "--get-regexp", r"^(push|branch|remote|url|core\.sshcommand|core\.gitproxy)", check=False) or ""
+    # Everything a push sends by itself. With its own list of what to push, that can be any name in the repository.
+    places = [] if re.search(r"^remote\..*\.(?:push|mirror)\b", settings, re.M | re.I) else ["refs/heads", "refs/tags"]
+    # Everything the command names, such as a stash, a note or a branch as it was last seen elsewhere.
+    named = [word.removeprefix("+").partition(":")[0] for words, _ in read(command)[0] for word in words if not word.startswith("-")]
     return [top, ask("rev-parse", "--revs-only", "HEAD"), ask("for-each-ref", "--format=%(objectname) %(refname)", *places),
-            ask("remote", "-v"), ask("config", "--get-regexp", r"^(push|branch|remote|url)\.", check=False)]
+            [[word, ask("rev-parse", "--verify", "--quiet", "--end-of-options", word, check=False)] for word in named if word],
+            ask("remote", "-v"), settings]
 
 
 def _before(scope, cwd, command):
@@ -126,9 +134,12 @@ def _before(scope, cwd, command):
     for file in patched(command)[0]:
         name = scope.relative(str(cwd / file))
         try:
-            found.append([name, digest(scope.read(name))])
+            scope.metadata(name)
         except (OSError, ValueError):
-            found.append([name, None])
+            found.append([name, None])  # A new file, or one that this policy refuses anyway.
+            continue
+        with open(scope.directory / name, "rb") as source:
+            found.append([name, hashlib.file_digest(source, "sha256").hexdigest()])
     return found
 
 

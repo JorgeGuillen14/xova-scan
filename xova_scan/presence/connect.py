@@ -141,7 +141,7 @@ def _section(text, body, first=True):
     return text[:start] + after.removeprefix("\r").removeprefix("\n").removeprefix("\r").removeprefix("\n")
 
 
-def _rules(root, tool, body, mine=False):
+def _rules(root, tool, body, mine=None):
     """Bring one tool's rules file up to date, or take XOVA's part out when there is no body."""
     path = root / RULES[tool]
     before = _read(path)
@@ -151,13 +151,15 @@ def _rules(root, tool, body, mine=False):
             return "blocked"
         if not after:
             after = None
-    elif before is not None and START not in before and not (body and mine):
+    elif before is not None and START not in before and not (body and mine is not None):
         return "blocked" if body else "off"  # Someone else's file has this name. XOVA leaves it alone.
     else:
-        if before is None or START not in before:
-            before_text = CURSOR_HEAD if tool == "cursor" and body else ""  # XOVA's own file, new or replaced by something else.
-        else:
-            before_text = before
+        before_text = before or ""
+        if START not in before_text:
+            # XOVA's own file, new or changed by someone. Take out what is left of XOVA's part and keep every other word.
+            before_text = before_text.replace(mine or END, "", 1).replace(END + "\n", "").replace(END, "").removeprefix(CURSOR_HEAD)
+            if tool == "cursor" and body:
+                before_text = CURSOR_HEAD + before_text
         after = _section(before_text, body, first=False)
         if after is None:
             return "blocked"
@@ -226,8 +228,8 @@ def _hook(root, tool, entries):
     except ValueError:
         return "blocked"
     hooks = data.get("hooks", {})
-    had = [item for items in hooks.values() for item in items if _without(item) != item]
-    if had == list(entries.values()) and all(entries[event] in hooks.get(event, ()) for event in entries):
+    had = {event: mine for event, items in hooks.items() if (mine := [item for item in items if _without(item) != item])}
+    if had == {event: [entry] for event, entry in entries.items()}:
         return "current" if entries else "off"
     for event in list(hooks):
         mine = hooks[event]
@@ -284,7 +286,7 @@ def refresh(client):
         try:
             checked = row["checks"] in ("new", "updated", "current")
             row["rules"] = _rules(root, tool, rules_text(message, tool, checked) if has_rules else None,
-                                  mine=bool(known.get(tool, [])[2:] == [True])) if has_rules or known.get(tool) else "off"
+                                  mine=(known.get(tool, [])[2:] or [None])[0]) if has_rules or known.get(tool) else "off"
             if not has_rules:
                 row["rules"] = "off"
         except (OSError, ValueError):
@@ -293,7 +295,7 @@ def refresh(client):
         same = known.get(tool, [])[:2] == [message["version"], guard]
         report[tool] = {part: "restored" if same and value in ("new", "updated") else "current" if value in ("new", "updated") else value
                         for part, value in row.items()}
-        known[tool] = [message["version"], guard, row["rules"] not in ("blocked", "off")]
+        known[tool] = [message["version"], guard, None if row["rules"] in ("blocked", "off") else rules_text(message, tool, checked)]
     vault.put("tools_seen", known)
     vault.put("tools_report", report)
     return report
