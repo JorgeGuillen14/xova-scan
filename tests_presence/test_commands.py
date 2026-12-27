@@ -106,6 +106,20 @@ class CommandTests(unittest.TestCase):
         for command in ("pytest && git add -A && git commit -m x", "black . && pytest && ruff check .", "make -j4 test", "pytest && npm test"):
             self.assertTrue(tested(command), command)
 
+    def test_a_filter_that_runs_a_program_cannot_wait_beside_a_push(self):
+        from xova_scan.presence.commands import only_sends
+        self.assertTrue(only_sends("git push | rg done"))
+        for flag in ("--pre ./x", "--pre=./x", "--hostname-bin ./x"):
+            self.assertFalse(only_sends(f"git status | rg {flag} foo && git push"), flag)
+
+    def test_a_folder_change_is_followed(self):
+        (self.root / "deep").mkdir()
+        (self.root / "deep/out").symlink_to("/etc")
+        self.assertEqual(self.kinds("cd deep && ls"), {"look"})
+        for command in ("cd deep && cat out/hosts", "cd deep; cat out/hosts", "cd deep && ls; cat out/hosts", "cd - && cat x", "cd deep && cd - && ls"):
+            self.assertIn("other", self.kinds(command), command)
+        self.assertIn("other", self.kinds("; ".join(["cd deep"] * 2000)))
+
     def test_a_shortened_or_unknown_option_is_never_routine(self):
         for command in ("git commit --no-verif -m x", "git commit --no-v -m x", "git restore --staged --workt -- a.py", "git switch --discard main",
                         "git switch --forc main", "git push --del origin main", "git push --forc", "git push --mirr", "git reset --har"):
@@ -130,14 +144,16 @@ class CommandTests(unittest.TestCase):
                         "pytest && eslint -o a.py src", "pytest && ruff check -o a.py .", "pytest && ruff --quiet format", "pytest && flake8 --output-file=a.py"):
             self.assertFalse(tested(command, root=str(self.root)), command)
         (self.root / ".venv/bin").mkdir(parents=True)
-        for command in ("npm test -v", "npm run test -v", "yarn test -h", "dotnet test --no-build", "vitest --reporter verbose list", "source /tmp/.venv/bin/activate && pytest",
+        for command in ("npm test -v", "npm run test -v", "dotnet build -c Release && dotnet test --no-build", "dotnet build src/Lib && dotnet test --no-build",
+                        "/usr/bin/dotnet test --no-build", "go test -coverprofile=requirements.txt", "cd - && pytest", "yarn test -h", "dotnet test --no-build", "vitest --reporter verbose list", "source /tmp/.venv/bin/activate && pytest",
                         "source x/activate && pytest", "pytest --cov-report=html:src", "jest --watchAll"):
             self.assertFalse(tested(command, root=str(self.root)), command)
-        for command in ("pytest -p no:cacheprovider -q", "pytest --cov=src --cov-report=term-missing", "pytest --cov src --cov-report xml", "source .venv/bin/activate && pytest",
+        for command in ("pytest -p no:cacheprovider -q", "pytest --cov=src --cov-report=term-missing", "pytest --cov src --cov-report xml", "pytest --cov-report=term-missing:skip-covered", "cd sub && source ../.venv/bin/activate && pytest",
+                        "dotnet build -c Release && dotnet test --no-build --configuration Release", "tsc --noEmit --watch false && pytest", "source .venv/bin/activate && pytest",
                         ". .venv/bin/activate && pytest -q", "go test -coverprofile=c.out ./...", "dotnet build && dotnet test --no-build", "npm test -- -v",
                         "cargo test foo -- --exact", "jest --no-coverage", "yarn test --watch=false", "npm test -- --grep foo"):
             self.assertTrue(tested(command, root=str(self.root)), command)
-            self.assertLessEqual(self.kinds(command), {"check"}, command)
+            self.assertLessEqual(self.kinds(command), {"check", "look"}, command)
         for command in ("npm ci && npm test", "vitest run", "tox -e py312", "pytest -q && ruff check . && mypy src"):
             self.assertTrue(tested(command, root=str(self.root)), command)
 

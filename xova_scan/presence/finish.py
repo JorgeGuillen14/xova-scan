@@ -37,6 +37,19 @@ def _content(path, info):
     return f"{info.st_size} {info.st_mtime_ns} {info.st_ctime_ns}"
 
 
+def _dates(folder):
+    """The names, sizes and dates in a folder that Git cannot list."""
+    found, count = hashlib.sha256(), 0
+    for here, folders, names in os.walk(folder):
+        folders[:] = sorted(name for name in folders if name not in (b".git", b"node_modules", b"__pycache__", b".pytest_cache", b".venv", b"venv"))
+        for name in sorted(names):
+            info, count = os.lstat(os.path.join(here, name)), count + 1
+            if count > 20_000:
+                raise OSError("Too many files to compare")  # The caller treats this as not known.
+            found.update(os.path.join(here, name) + f"\0{info.st_size} {info.st_mtime_ns}\n".encode())
+    return "dates " + found.hexdigest()
+
+
 def _files(root, depth=0):
     """One value that changes whenever a project file does. Notes do not need tests. None when there is no Git project."""
     if not (root / ".git").exists():
@@ -54,7 +67,7 @@ def _files(root, depth=0):
                 try:
                     state = _files(Path(os.fsdecode(path)), depth + 1) or "folder"
                 except subprocess.SubprocessError:
-                    state = f"broken {info.st_mtime_ns}"
+                    state = _dates(path)
             else:
                 state = f"{info.st_mode} " + _content(path, info)
         except (FileNotFoundError, NotADirectoryError):

@@ -70,9 +70,9 @@ def understood(program, args):
         if program in ("mvn", "mvnw") and _MAVEN.fullmatch(arg) or program == "pytest" and arg.startswith("-pno:"):
             continue
         # Coverage under its usual name, not one that could be a work file. Watching only when it is turned off.
-        if name == "cov-report" and program == "pytest" and re.fullmatch(r"[a-z-]+", value or following) or (
-                name == "coverprofile" and program == "go" and re.fullmatch(r"[\w-]+\.(?:out|cov|txt)", value or following)) or (
-                name.lower() in ("watch", "watchall") and value == "false"):
+        if name == "cov-report" and program == "pytest" and re.fullmatch(r"[a-z-]+|term-missing:skip-covered|term:skip-covered", value or following) or (
+                name == "coverprofile" and program == "go" and re.fullmatch(r"[\w-]+\.(?:out|cov)", value or following)) or (
+                name.lower() in ("watch", "watchall") and (value or following) == "false"):
             continue
         if arg.startswith("--") or program in _SINGLE and len(name) > 1 and name.lower() in names:
             if name.lower() not in names:

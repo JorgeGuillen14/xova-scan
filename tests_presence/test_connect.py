@@ -516,6 +516,16 @@ class FinishTests(ConnectCase):
         self.write(name="sub/src/b.py", text="two")
         self.assertEqual(self.stop(), "block")
 
+    def test_a_broken_project_inside_the_project_still_shows_edits(self):
+        (self.work / "sub").mkdir()
+        subprocess.run(["git", "init", "-q", "--template="], cwd=self.work / "sub", check=True)
+        (self.work / "sub/b.py").write_text("one")
+        (self.work / "sub/.git/HEAD").write_text("broken")
+        self.run_command("claude-code", "git status")
+        self.assertEqual(self.stop(), "done")
+        self.write(name="sub/b.py", text="three")
+        self.assertEqual(self.stop(), "block")
+
     def test_an_unclear_or_background_result_is_not_proof(self):
         self.write()
         about = {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_use_id": "u"}

@@ -414,10 +414,15 @@ def _one(words, cwd, root, depth):
         by_name = program in _BY_NAME | {"tox", "nox"}
         return kinds | {"check" if _checking(program, args, cwd, root) else _further(args) if by_name else "other"}
     if program == "cd":
-        return kinds | {"look" if len(args) == 1 and inside(args[0], cwd, root) else "other"}
+        return kinds | {"look" if _goes(words, cwd, root) else "other"}
     if program in _READERS | {"grep", "rg", "sed"} and _look(program, args, cwd, root):
         return kinds | {"look"}
     return kinds | {"other"}
+
+
+def _goes(words, cwd, root):
+    """The folder that a plain "cd" leads to, or None. "cd -" goes back to a folder nobody can see from here."""
+    return Path(cwd) / words[1] if len(words) == 2 and not words[1].startswith("-") and inside(words[1], cwd, root) else None
 
 
 def kinds_of(command, cwd, root, depth=0):
@@ -436,10 +441,18 @@ def kinds_of(command, cwd, root, depth=0):
     if not clear and depth < 3:
         for inner in _INNER.findall(command):
             kinds |= kinds_of("".join(inner), cwd, root, depth + 1) & {"danger"}
-    fetched = False
+    fetched, places, seen = False, {Path(cwd)}, {Path(cwd)}
     for words, connector in parts:
-        kinds |= _one(words, cwd, root, depth)
+        for place in places:
+            kinds |= _one(words, place, root, depth)
         program = _name(words[0])
+        if program == "cd":
+            places = {found for place in places if (found := _goes(words, place, root))} or places
+            seen |= places
+            if len(seen) > 8:
+                return kinds | {"other"}
+        if connector != "&&":
+            places = set(seen)  # An earlier part may have failed, so the shell can be in any of these folders.
         # Running whatever a web address returns, before anyone can read it.
         if fetched and program in _RUNNERS | {"sudo"}:
             kinds.add("danger")
@@ -447,15 +460,15 @@ def kinds_of(command, cwd, root, depth=0):
     return kinds
 
 
-def _tested(words, root):
+def _tested(words, root, cwd=None):
     program, args = _name(words[0]), words[1:]
     if not understood(args[1] if args[:1] == ["-m"] and args[1:] else program, args[2:] if args[:1] == ["-m"] else args) and (
             program not in ("uv", "poetry", "pdm", "pipenv", "hatch")):
         return False
     if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:]:
-        return _tested(args[1:], root)
+        return _tested(args[1:], root, cwd)
     module = args[:1] == ["-m"] and args[1:]
-    if root and not _checking(args[1] if module else program, args[2:] if module else args, root, root):
+    if root and not _checking(args[1] if module else program, args[2:] if module else args, cwd or root, root):
         return False
     if any(re.match(r"-D(?:skipTests|maven\.test\.(?:skip|failure))", a) for a in args) or program in ("gradle", "gradlew") and (
             {"-x", "--exclude-task", "--continue", "-m"} & set(args)):
@@ -482,6 +495,23 @@ def _after(words):
         any(a.startswith(("--fix", "--unsafe-fix")) for a in args) or "format" in args)
 
 
+def _built(args):
+    """What a dotnet command builds or tests: its project, configuration and framework."""
+    short, found, name = {"-c": "--configuration", "-f": "--framework"}, [], ""
+    for arg in args:
+        if arg.startswith("-"):
+            name, _, value = arg.partition("=")
+            name = short.get(name, name)
+            if value and name in short.values():
+                found.append((name, value))
+            name = "" if value or name in ("--no-build", "--no-restore", "--nologo") else name
+        else:
+            if name in ("", *short.values(), "--project"):
+                found.append((name if name in short.values() else "", arg))
+            name = ""
+    return sorted(found)
+
+
 def tested(command, marked=False, root=None):
     """Whether success of the whole command means that the project's tests passed. A pipe or ";" can hide a failure.
 
@@ -491,25 +521,33 @@ def tested(command, marked=False, root=None):
     parts, clear = read(command)
     if not clear or not parts or any(connector not in ("&&", "") for _, connector in parts):
         return False
-    if root and any(_name(words[0]) in ("cd", "pushd") and not (len(words) == 2 and inside(words[1], root, root)) for words, _ in parts):
-        return False
+    here, folders = Path(root or "."), []
+    for words, _ in parts:
+        if root and _name(words[0]) in ("cd", "pushd"):
+            here = _goes(words, here, root)
+            if here is None:
+                return False
+        folders.append(here)
     mark = parts[-1][0] == ["echo", DONE]
     work = [words for words, _ in (parts[:-1] if mark else parts)]
-    if any(words[0] in _SHELL_ITSELF and not (words[0] in ("source", ".") and len(words) == 2 and _own_environment(words[1], root or ".", root or "."))
-           or _ASSIGN.match(words[0]) for words in work):
+    if any(words[0] in _SHELL_ITSELF and not (words[0] in ("source", ".") and len(words) == 2 and _own_environment(words[1], here, root or "."))
+           or _ASSIGN.match(words[0]) for words, here in zip(work, folders)):
         return False  # These can end the command early or change what a program's name means.
-    built = False
-    for words in work:
-        if words[0] == "dotnet" and "--no-build" in words and not built:
-            return False  # This tests whatever was built last, not the files as they are now.
-        built |= words[:2] == ["dotnet", "build"]
+    built = []
+    for words, here in zip(work, folders):
+        if _name(words[0]) == "dotnet":
+            made = [here, *_built(words[2:])]
+            if "--no-build" in words and made not in built:
+                return False  # This tests whatever was built last, not the files as they are now.
+            if words[1:2] == ["build"]:
+                built.append(made)
     if marked:
         # The mark must come only from the end of this command. Nothing before it may print something else's text.
         if not mark or command.count(DONE) != 1 or any(DONE in word for words in work for word in words):
             return False
         if any(_name(words[0]) in _READERS | {"grep", "rg", "sed", "git", "printf"} for words in work):
             return False
-    ran = [_tested(words, root) for words in work]
+    ran = [_tested(words, root, here) for words, here in zip(work, folders)]
     return any(ran) and all(done or _after(words) for words, done in zip(work[ran.index(True):], ran[ran.index(True):]))
 
 
@@ -522,7 +560,8 @@ def only_sends(command):
     """A push from the current folder's own repository, with nothing beside it that could add commits or go elsewhere."""
     parts, clear = read(command)
     return clear and bool(parts) and all(
-        words[:2] == ["git", "push"] or words[0] in ("gh", "glab") or _name(words[0]) in _READERS | {"grep", "rg", "jq"}
+        words[:2] == ["git", "push"] or words[0] in ("gh", "glab") or _name(words[0]) in _READERS | {"grep", "jq"}
+        or _name(words[0]) == "rg" and not any(a.startswith(("--pre", "--hostname-bin")) for a in words)  # These run a program.
         or words[0] == "git" and words[1:2] in (["status"], ["log"], ["diff"]) or _tested(words, None) for words, _ in parts)
 
 
