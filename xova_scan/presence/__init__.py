@@ -19,5 +19,7 @@ PRIVACY = ("Reports are attributed to the assigned employee, device, session and
            "policy outcomes and times. Autopilot can pause work for reported bypass settings or linked device risk. "
            "No prompts, source text, local paths, key values, personal accounts or browser history are sent to the "
            "registry. Work tools return requested file content to the calling AI client. Local status can show file "
-           "names for requests. The work tools support small ordinary text files. Deletion is always refused. "
-           "An optional Claude guard can also block commands, search, other MCP tools and delegation.")
+           "names and commands for requests. The work tools support small ordinary text files and never delete one. "
+           "If you connect Claude Code, Codex or Cursor, XOVA adds the approved rules and a check to that tool's files in "
+           "the work folder, puts them back if they change, and reports only which tool was affected. The registry learns "
+           "the kind of each action, whether it was allowed, and whether tests passed before work ended, never the command itself.")

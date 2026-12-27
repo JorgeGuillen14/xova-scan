@@ -82,6 +82,40 @@ With desktop dependencies installed, `xova-presence window` shows work status an
 4. The named `xova-file-tools` point performs bounded work-relative read, create and edit operations on ordinary text files up to 128 KiB. Existing files cannot be overwritten through create. Editing needs independent approval. The safety boundary refuses links, traversal, restricted names, arbitrary commands, deletion and delegation. The integration is intentionally inactive for file effects until an enforcement policy is published. `claude-code-hook` can prevent supported native calls or return them to Claude Code for its own checks. A handoff does not establish execution. Direct programs, a disabled hook and other access paths remain outside this control.
 5. Run `xova-presence trial` on an admitted work directory with a permitted read. It creates one disposable file, checks the permitted read and prohibited deletion, verifies the file and cleans up that unchanged test file. Have a reviewer separately sample ordinary work in **Evidence → Samples**. The trial does not count as ordinary work.
 
+### One rulebook for Claude Code, Codex and Cursor
+
+An organization can publish one answer for each kind of work: allow, ask the person, ask a different person, or block. It can also list approved rules in their exact words. Each person connects their own tools once, from any folder:
+
+```sh
+xova-presence connect                    # Every supported tool XOVA finds. Or name them: connect codex cursor
+xova-presence disconnect                 # Takes XOVA's parts out again
+```
+
+`connect` lists the files it will change and asks first. In the work folder it writes only its own parts and leaves every other word and setting as it was.
+
+| Tool | Approved rules | Check before each action |
+| --- | --- | --- |
+| Claude Code | `.claude/rules/xova.md` | `.claude/settings.local.json` |
+| Codex | A marked section at the top of `AGENTS.md` | `.codex/hooks.json`. Codex asks the person to trust it once. |
+| Cursor | `.cursor/rules/xova.mdc` | `.cursor/hooks.json` |
+
+The background service puts these parts back when they are changed or removed, and tells the organization which tool was affected. It never sends the files or their text. `connect` also shows lines in the person's own instruction files that may work against the rules. Only that person sees them. Offboarding takes XOVA's parts out.
+
+XOVA reads a command to name the kind of work. It treats a command as routine only when it recognizes every part. Anything else counts as unknown. Erasing work and turning protection off are always blocked. This reader is not a sandbox. A project's own tests and scripts can still do whatever the project says.
+
+A permission to push covers the commits that were there when it was requested. A new commit needs a new permission. It does not pin files that another command uploads.
+
+**Before an AI says it is finished.** When project files changed, XOVA looks for a test command that passed on the files as they are now. Without one it sends the AI back, at most twice, then hands the decision to the person and keeps the record. A test run counts only when it decides the result alone, so a run behind a pipe or in the background does not count. In Codex, end the test command with `&& echo xova-tests-passed`, because Codex does not report failures. XOVA cannot judge whether the tests are good or cover the change. It needs a Git project. Notes ending in `.md` or `.rst` need no tests.
+
+| Limit | Claude Code | Codex | Cursor |
+| --- | --- | --- | --- |
+| Can show the person a question | Yes | No. XOVA blocks, and the person can run the command. | For commands and connected tools only. Otherwise XOVA blocks. |
+| If the check itself cannot run | The action is blocked | The action continues | The action is blocked |
+| Checked before finishing | Yes | Yes | No. The rules ask for it. |
+| Not covered | Sessions with hooks disabled | Its hosted web search, and hooks the person has not trusted | Cloud agents |
+
+Claude Code and Codex were tested with their installed programs and a scripted local model. Cursor was tested only against its published hook format.
+
 ### Independent check of a pending change
 
 For a create or edit, use the exact proposed complete UTF-8 bytes. Compare the request reference and digest with the reviewer over a separate channel. Do not insert text in a shell command, paste it into the registry or add a newline. The local comparison refreshes policy and checks the current revision. It cannot approve, redeem or execute a change.
@@ -140,6 +174,6 @@ Copy and verification leave the originals in place. Only after IT confirms the r
 
 For an ordinary GitHub checkout an administrator may require **Local GitHub origin** on an invitation. Accept only for an approved BYOD work folder or a managed device. Add `--check-github-origin` to `enroll` after reviewing the scope. Both sides must agree. The default remains an assigned repository label. A limited integration cannot opt into this check.
 
-The agent reads up to 64 KiB of the selected folder's `.git/config` to compare a single `origin` with the assigned `owner/project`. Supported formats include `https://github.com/owner/project.git`, `git@github.com:owner/project.git` and `ssh://git@github.com/owner/project.git`. Extra remotes, URL rewrites, includes, alternate worktrees, push URLs, inline credentials, links, malformed or unsupported settings cannot establish a match. The check never launches Git, reads global configuration, connects to a remote or sends a remote URL. It reports a match or an unavailable signal. It does not establish repository ownership, the selected commit, the effective Git transport or the identity of the person at the keyboard.
+The agent reads up to 64 KiB of the selected folder's `.git/config` to compare a single `origin` with the assigned `owner/project`. Supported formats include `https://github.com/owner/project.git`, `git@github.com:owner/project.git` and `ssh://git@github.com/owner/project.git`. Extra remotes, URL rewrites, includes, alternate worktrees, push URLs, inline credentials, links, malformed or unsupported settings cannot establish a match. This origin check never launches Git, reads global configuration, connects to a remote or sends a remote URL. It reports a match or an unavailable signal. It does not establish repository ownership, the selected commit, the effective Git transport or the identity of the person at the keyboard.
 
 Use `sync` shortly before admission or resumption. A missing or changed origin blocks work locally, including cached reads, and invalidates cached access. An offline mismatch is retained for the next connection even if the file changes back. A reported mismatch suspends an active integration and cancels outstanding approvals. Investigate it with the reviewer. After a fresh matching signal, an independent reviewer must resume access. If the scope was wrong, revoke and re-enroll. Do not disable a required check by downgrading the client.
