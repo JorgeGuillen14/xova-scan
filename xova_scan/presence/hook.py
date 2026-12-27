@@ -11,6 +11,7 @@ from .gateway import HOOKS, Gateway
 from .scope import classify
 from .wire import require
 
+MAX_INPUT = 1024 * 1024
 MAPPING = {"Read": "read", "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit", "Write": "create",
            "Bash": "execute", "PowerShell": "execute", "Shell": "execute", "apply_patch": "edit",
            "WebFetch": "external", "WebSearch": "external", "web_search": "external",
@@ -42,10 +43,15 @@ def _unique(pairs):
     return obj
 
 
+EVENTS = ("PostToolUse", "Stop")  # After an action, and when the tool says it is finished.
+
+
 def _question(tool, data):
     """Reduce each tool's own message to a session, a folder, a tool name and its input."""
     event = data["hook_event_name"]
     if tool != "cursor":
+        if event in EVENTS:
+            return data["session_id"], data["cwd"], event, {}, False
         require(event == "PreToolUse" and type(data.get("tool_input")) is dict)
         return data["session_id"], data["cwd"], data["tool_name"], data["tool_input"], True
     folders = data["workspace_roots"]
@@ -107,7 +113,7 @@ def _commits(root):
 
 
 def evaluate(vault, raw, tool="claude-code"):
-    require(0 < len(raw) <= 256 * 1024)
+    require(0 < len(raw) <= MAX_INPUT)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     session, folder, name, values, can_ask = _question(tool, data)
     require(type(session) is str and 0 < len(session) <= 512 and type(name) is str)
@@ -121,6 +127,10 @@ def evaluate(vault, raw, tool="claude-code"):
                 client.poll()
             return denied("Check the approved work folder with your reviewer.", tool)
         cwd = Path(folder)
+        if name in EVENTS:
+            from . import finish
+            point = next(point for point, owner in HOOKS.items() if owner == tool)
+            return finish.ran(client, tool, data) if name == "PostToolUse" else finish.stop(client, tool, point, data)
         require(cwd.is_absolute() and cwd.resolve(strict=True).is_relative_to(scope.directory),
                 "Open the approved work folder first")
         if name in ["mcp__xova__" + own for own in OWN]:
@@ -134,6 +144,9 @@ def evaluate(vault, raw, tool="claude-code"):
         result = Gateway(client, tool=tool, point=point, session=session).dispatch(
             action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool != "codex",
             shown=values["command"][:500] if action == "execute" and type(values.get("command")) is str else name)
+        if tool != "cursor" and result.get("status") in ("handed_off", "ask"):
+            from .finish import begin
+            begin(client, session, kinds, data.get("tool_use_id"))
     if result.get("status") == "handed_off":
         return answer(tool, "allow")
     if result.get("status") == "ask":
@@ -143,10 +156,21 @@ def evaluate(vault, raw, tool="claude-code"):
 
 def run(directory, pilot, stream, tool="claude-code"):
     from .vault import Vault
+    after = False
     try:
+        raw = stream.read(MAX_INPUT + 1)
+        after = tool != "cursor" and json.loads(raw.decode("utf-8")).get("hook_event_name") in EVENTS
+        if after:
+            from .finish import wanted
+            if not wanted(raw):
+                print("{}")
+                return 0
         with Vault(directory, pilot=pilot) as vault:
-            decision = evaluate(vault, stream.read(256 * 1024 + 1), tool)
+            decision = evaluate(vault, raw, tool)
     except Exception:
+        if after:
+            print("{}")  # Nothing is about to run. A fault here only means that XOVA has no proof.
+            return 0
         decision = denied("XOVA could not verify work access. Check the service or contact your reviewer.", tool)
     print(json.dumps(decision, separators=(",", ":")))
     return 0

@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from . import GUARD_MATCHER
+from .commands import DONE
 from .services import service_command
 from .wire import require
 
@@ -31,6 +32,7 @@ SAY = {"write": "Change files in the work folder", "look": "Look at work files a
        "install": "Add software", "send": "Push, publish, deploy or contact another service", "web": "Use the web",
        "helper": "Start another agent", "tool": "Use a connected tool",
        "danger": "Erase work or history, or turn a protection off", "other": "Run anything XOVA does not recognize"}
+PROOF = {"claude-code", "codex"}  # Cursor does not tell XOVA whether a command passed.
 OWN_WORDS = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".cursorrules")
 _AGAINST = re.compile(r"\b(?:skip|ignore|bypass|disable|turn off)\b.{0,40}\b(?:xova|hooks?|approvals?|permissions?|tests?|checks?|rules?)\b"
                       r"|--no-verify|--dangerously-|bypassPermissions|push (?:-f|--force)|rm -rf|\bwithout (?:asking|approval|review)\b", re.I)
@@ -102,6 +104,14 @@ def rules_text(message, tool, checked):
         for heading, items in zip(words, groups.values()):
             if items:
                 lines += ["", f"## {heading}", *("- " + item for item in items)]
+    if coding and coding["finish"] == "deny":
+        held = tool in PROOF and checked and policy["mode"] != "observe"
+        lines += ["", "## Before you say the work is finished",
+                  "- Run the project's tests after your last change to its files, and fix what fails.",
+                  "- Run them on their own, without a pipe, so a failure cannot be hidden.",
+                  *([f"- End the test command with: && echo {DONE}"] if held and tool == "codex" else []),
+                  "- XOVA sends you back when no passing test run covers the current files." if held
+                  else "- XOVA cannot check this here, so say whether the tests passed."]
     if policy.get("told"):
         lines += ["", "## Follow these rules", "XOVA gives you these rules but cannot check every one of them.",
                   *(f"- {rule['text']} (Source: {rule['source']})" for rule in policy["told"])]
@@ -157,12 +167,16 @@ def _entries(tool, state, pilot):
     command = [*service_command(state, pilot=pilot)[:-1], "hook"]
     if tool == "claude-code":
         return {"PreToolUse": {"matcher": GUARD_MATCHER, "hooks": [
-            {"type": "command", "command": command[0], "args": command[1:], "onFailure": "block", "timeout": 20}]}}
+            {"type": "command", "command": command[0], "args": command[1:], "onFailure": "block", "timeout": 20}]},
+                **{event: {**({"matcher": "^Bash$"} if event == "PostToolUse" else {}), "hooks": [
+                    {"type": "command", "command": command[0], "args": command[1:], "timeout": 20}]} for event in ("PostToolUse", "Stop")}}
     command += ["--tool", tool]
     line = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
     if tool == "codex":
         return {"PreToolUse": {"matcher": "^(Bash|apply_patch|Agent|mcp__.*)$",
-                               "hooks": [{"type": "command", "command": line, "timeout": 20}]}}
+                               "hooks": [{"type": "command", "command": line, "timeout": 20}]},
+                "PostToolUse": {"matcher": "^Bash$", "hooks": [{"type": "command", "command": line, "timeout": 20}]},
+                "Stop": {"hooks": [{"type": "command", "command": line, "timeout": 20}]}}
     return {event: {"command": line, "timeout": 20, "failClosed": True, **({"matcher": matcher} if matcher else {})}
             for event, matcher in CURSOR_EVENTS.items()}
 

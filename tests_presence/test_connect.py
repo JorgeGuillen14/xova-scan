@@ -233,3 +233,105 @@ class ToolTests(ConnectCase):
         git("reset", "-q", "--hard", "HEAD~1")
         self.assertEqual(self.command("claude-code", "git push"), "allow")
         assert "git push" not in json.dumps(self.registry.calls)
+
+
+class FinishTests(ConnectCase):
+    """An AI is sent back until tests pass on the files as they are now."""
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", "--template="], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("one")
+        self.calls = 0
+
+    def hook(self, tool, event, **fields):
+        body = {"session_id": "s", "cwd": str(self.work), "hook_event_name": event, **fields}
+        with patch.object(hook, "Client", return_value=self.client):
+            return hook.evaluate(self.vault, json.dumps(body).encode(), tool)
+
+    def run_command(self, tool, command, passes=True, between=None, **more):
+        self.calls += 1
+        about = {"tool_name": "Bash", "tool_input": {"command": command, **more}, "tool_use_id": str(self.calls)}
+        before = self.hook(tool, "PreToolUse", **about)
+        assert "deny" not in json.dumps(before), before
+        if between:
+            between()
+        if tool == "codex":
+            self.hook(tool, "PostToolUse", **about, tool_response="ran\n" + ("xova-tests-passed\n" if passes and "&& echo" in command else ""))
+        elif passes:  # Claude Code reports a failed command as a different event.
+            self.hook(tool, "PostToolUse", **about, tool_response={"stdout": "", "stderr": "", "interrupted": False})
+
+    def write(self, tool="claude-code", text="two", name="a.py"):
+        self.calls += 1
+        given = ({"tool_name": "apply_patch", "tool_input": {"command": f"*** Update File: {name}"}} if tool == "codex"
+                 else {"tool_name": "Write", "tool_input": {"file_path": str(self.work / name)}})
+        self.assertEqual(self.hook(tool, "PreToolUse", tool_use_id=str(self.calls), **given), {})
+        (self.work / name).write_text(text)
+
+    def stop(self, tool="claude-code", active=False):
+        found = self.hook(tool, "Stop", stop_hook_active=active)
+        return found.get("decision") or ("told" if found.get("systemMessage") else "done")
+
+    def ends(self):
+        self.client.drain()
+        return [e["payload"]["kind"] for e in self.registry.events if e["type"] == "action" and e["payload"].get("kind") in ("finish", "proved")]
+
+    def test_changed_files_need_a_passing_run_in_both_tools(self):
+        for tool, test in (("claude-code", "pytest -q"), ("codex", "pytest -q && echo xova-tests-passed")):
+            with self.subTest(tool):
+                self.write(tool, tool + "1")
+                self.assertEqual(self.stop(tool), "block")
+                self.run_command(tool, test, passes=False)
+                self.assertEqual(self.stop(tool, active=True), "block")
+                self.run_command(tool, test)
+                self.assertEqual(self.stop(tool, active=True), "done")
+                self.write(tool, tool + "2")
+                self.assertEqual(self.stop(tool), "block")  # The earlier run does not cover the new change.
+        self.assertEqual(self.ends(), ["finish", "finish", "proved", "finish"] * 2)
+        assert all(e["payload"]["outcome"] == ("blocked" if e["payload"]["kind"] == "finish" else "handed_off")
+                   for e in self.registry.events if e["type"] == "action" and e["payload"].get("kind") in ("finish", "proved"))
+
+    def test_an_ai_that_cannot_pass_is_released_to_the_person_and_the_record_stays(self):
+        self.write()
+        self.assertEqual([self.stop(active=n > 0) for n in range(4)], ["block", "block", "told", "told"])
+        self.assertEqual(self.stop(), "done")  # A later question about the same files is not held up again.
+        self.assertEqual(self.ends(), ["finish", "finish"])
+
+    def test_questions_and_notes_need_no_tests(self):
+        self.run_command("claude-code", "git status")
+        self.assertEqual(self.stop(), "done")
+        self.write(name="NOTES.md")
+        self.assertEqual(self.stop(), "done")
+        self.assertEqual(self.ends(), [])
+
+    def test_a_run_that_proves_nothing_does_not_count(self):
+        self.write()
+        self.run_command("claude-code", "pytest | tail -3")
+        self.run_command("claude-code", "pytest", run_in_background=True)
+        self.run_command("claude-code", "pytest", between=lambda: self.write(text="changed while tests ran"))
+        self.run_command("claude-code", "ruff check .")
+        self.assertEqual(self.stop(), "block")
+        self.write("codex", "three")
+        self.run_command("codex", "pytest -q")
+        self.assertEqual(self.stop("codex"), "block")
+
+    def test_files_made_by_the_tests_and_a_later_commit_keep_the_proof(self):
+        self.write()
+        self.run_command("claude-code", "pytest", between=lambda: (self.work / "report.xml").write_text("x"))
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x", "--allow-empty", "a.py"],
+                       cwd=self.work, capture_output=True)
+        self.assertEqual(self.stop(), "done")
+        self.assertEqual(self.ends(), ["proved"])
+
+    def test_an_organization_can_choose_to_only_record_it(self):
+        self.publish(coding={**CODING, "finish": "allow"})
+        self.write()
+        self.assertEqual(self.stop(), "done")
+        self.assertEqual(self.ends(), ["finish"])
+
+    def test_a_fault_never_traps_the_ai_or_lets_an_action_through(self):
+        for event, expected in (("Stop", "{}"), ("PostToolUse", "{}"), ("PreToolUse", "deny")):
+            body = {"hook_event_name": event, "session_id": "s", "cwd": "/nowhere", "tool_input": {"command": "pytest"}, "tool_name": "Bash"}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                hook.run(self.base / "missing", False, io.BytesIO(json.dumps(body).encode()), "codex")
+            assert expected in out.getvalue(), out.getvalue()

@@ -26,6 +26,7 @@ class CommandTests(unittest.TestCase):
             "git add -A && git commit -m 'Fix $5; rm -rf later'": {"save"}, "git switch -c feature": {"save"},
             "git commit -m \"$(cat <<'EOF'\nFix `x`\n\nMore\nEOF\n)\"": {"save"},
             "git push -u origin feature": {"send"}, "gh pr create": {"send"}, "curl https://example.invalid": {"send"},
+            "uv run pytest": {"check"}, ".venv/bin/python -m pytest": {"check"}, "node_modules/.bin/jest": {"check"},
             "npm publish": {"send"}, "docker push x": {"send"}, "pip install x": {"install"}, "npx thing": {"install"},
             "npm ci": {"install"}, "brew install x": {"install"},
         }.items():
@@ -64,6 +65,20 @@ class CommandTests(unittest.TestCase):
         ):
             with self.subTest(command):
                 self.assertTrue(self.kinds(command) - {"look", "check", "save"}, self.kinds(command))
+
+    def test_only_a_command_that_fails_when_tests_fail_is_proof(self):
+        from xova_scan.presence.commands import DONE, tested
+        for command in ("pytest", "pytest -q tests/test_a.py 2>&1", "python3 -m unittest", ".venv/bin/python -m pytest", "uv run pytest -x",
+                        "cd app && npm test", "npm run test:unit", "ruff check . && pytest", "make test", "go test ./...", "cargo test",
+                        "./gradlew test", "npx_not && pytest", f"pytest && echo {DONE}"):
+            self.assertTrue(tested(command), command)
+        for command in ("pytest | tail -5", "pytest; echo ok", "pytest || true", "pytest &", "pytest > out", "echo pytest", "ruff check .", "npm run build",
+                        "pytest --version", "pytest --collect-only", "npm test --if-present", "make -n test", "make -i test", "cargo test --no-run",
+                        "$(pytest)", "false; pytest | cat", "", None, f"echo {DONE}", f"pytest ; echo {DONE}", f"ls && echo {DONE}"):
+            self.assertFalse(tested(command), command)
+        self.assertTrue(tested(f"pytest -q && echo {DONE}", marked=True))
+        for command in ("pytest -q", f"pytest | tail && echo {DONE}", f"pytest || echo {DONE}", f"echo {DONE}"):
+            self.assertFalse(tested(command, marked=True), command)
 
     def test_the_strictest_answer_decides(self):
         self.assertEqual(strictest(self.kinds("npm test && git push"), CODING), "send")

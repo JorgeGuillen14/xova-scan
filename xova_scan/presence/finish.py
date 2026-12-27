@@ -1,0 +1,102 @@
+"""Before an AI says its work is finished, look for proof that tests passed on the files as they are now.
+
+XOVA sees that a test command ran and succeeded. It cannot judge whether the tests are good or cover the change.
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import time
+
+from .commands import DONE, tested
+from .connect import RULES, SETTINGS
+from .gateway import Gateway, _hash
+
+SENT_BACK, SESSIONS = 2, 20
+STILL = {"look", "check", "save", "web"}  # Kinds of work that leave the project's own files alone.
+
+
+def _files(root):
+    """One value that changes whenever a project file does. Notes do not need tests. None when there is no Git project."""
+    if not (root / ".git").exists():
+        return None
+    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0"}
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "-c", "-o", "--exclude-standard"], env=env, check=True,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10).stdout
+    own, found = {*RULES.values(), *SETTINGS.values()}, hashlib.sha256()
+    for name in sorted(set(filter(None, listed.split(b"\0")))):
+        if os.fsdecode(name) in own or name.lower().endswith((b".md", b".rst")):
+            continue
+        try:
+            info = os.lstat(os.path.join(os.fsencode(root), name))
+            state = f"{info.st_size} {info.st_mtime_ns} {info.st_mode}"
+        except FileNotFoundError:
+            state = "gone"
+        found.update(name + b"\0" + state.encode() + b"\n")
+    return found.hexdigest()
+
+
+def _row(client, session):
+    identity = _hash(client.vault, ["session", session])[:24]
+    return identity, client.vault.get("work", {}).get(identity)
+
+
+def _keep(client, identity, row):
+    rows = {**client.vault.get("work", {}), identity: {**row, "at": int(time.time())}}
+    client.vault.put("work", dict(sorted(rows.items(), key=lambda item: -item[1]["at"])[:SESSIONS]))
+
+
+def begin(client, session, kinds, call):
+    """Note how the files looked before this session's first action, and what may have changed them since."""
+    identity, before = _row(client, session)
+    row = dict(before or {"start": _files(client.scope.directory), "passed": None, "moves": 0, "tests": {}, "back": 0, "last": None})
+    if kinds and kinds - STILL:
+        row["moves"] += 1
+    if kinds and "check" in kinds and call:
+        row["tests"] = dict([*row["tests"].items(), (call, row["moves"])][-SESSIONS:])
+    if row != before:
+        _keep(client, identity, row)
+
+
+def ran(client, tool, data):
+    """A command finished. Believe it only when the tests alone decided whether it succeeded."""
+    command, response = data["tool_input"].get("command"), data.get("tool_response")
+    if tool == "codex":
+        # Codex does not say whether a command failed. The shell prints this mark only after the tests pass.
+        good = type(response) is str and response.rstrip().rsplit("\n", 1)[-1] == DONE and tested(command, marked=True)
+    else:
+        good = (type(response) is dict and not response.get("interrupted") and not response.get("backgroundTaskId")
+                and not data["tool_input"].get("run_in_background") and tested(command))
+    identity, row = _row(client, data["session_id"])
+    if good and row and row["tests"].get(data.get("tool_use_id")) == row["moves"]:
+        _keep(client, identity, {**row, "passed": _files(client.scope.directory)})
+    return {}
+
+
+def stop(client, tool, point, data):
+    """Send the AI back at most twice in a row. Then let the person decide, and keep the record."""
+    identity, row = _row(client, data["session_id"])
+    files = _files(client.scope.directory) if row and row["start"] else None
+    if not files or files == row["start"]:
+        return {}
+    proved = files == row["passed"]
+    now = ["proved" if proved else "finish", files]
+    again = data.get("stop_hook_active") is True
+    if row["last"] == now and (proved or not again):
+        return {}
+    row = {**row, "back": row["back"] if again else 0, "last": now}
+    if not proved and row["back"] >= SENT_BACK:
+        return {"systemMessage": "XOVA: this work ended without passing tests on the current files."}
+    result = Gateway(client, tool=tool, point=point, session=data["session_id"]).dispatch(
+        "execute", "", extra=now, kinds={now[0]}, zone="work")
+    blocked = result.get("reason") == "kind_finish" and result["status"] == "blocked"
+    _keep(client, identity, {**row, "back": row["back"] + blocked})
+    return {"decision": "block", "reason": result["message"] + (
+        f" End the command with: && echo {DONE}" if tool == "codex" else "")} if blocked else {}
+
+
+def wanted(raw):
+    """Skip the many finished commands that cannot matter, before opening anything."""
+    data = json.loads(raw.decode("utf-8"))
+    return data["hook_event_name"] == "Stop" or tested(data["tool_input"].get("command"), marked=None)

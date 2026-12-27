@@ -14,9 +14,12 @@ KINDS = {
     "write": ("create", "edit"), "look": ("execute", "read"), "check": ("execute",), "save": ("execute",),
     "install": ("execute",), "send": ("execute",), "web": ("external",), "helper": ("delegate",),
     "tool": ("unknown",), "danger": ("execute",), "other": ("execute", "unknown"),
+    "finish": ("execute",), "proved": ("execute",),  # The end of a piece of work, without or with passing tests.
 }
 ANSWERS = ("allow", "ask", "approval", "deny")
 NEVER_AUTOMATIC = ("install", "send", "tool", "other")
+FIXED = {"danger": ("deny",), "finish": ("allow", "deny"), "proved": ("allow",)}
+DONE = "xova-tests-passed"
 MAX_COMMAND = 32 * 1024
 
 _QUIET = re.compile(r"(?:2>&1|[12&]?>\s*/dev/null)(?=[\s;|&)]|$)")
@@ -41,7 +44,11 @@ _REMOTE = {"curl", "wget", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "gh", "gl
 _ERASE_WORD = re.compile(r"(?:delete|destroy|purge|prune|unpublish|terminate|rm|rb|uninstall)(?:-[a-z-]+)?")
 _PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 _SCRIPTS = {"test", "tests", "lint", "build", "typecheck", "type-check", "check", "format", "unit", "coverage"}
-_CHECKS = {"pytest", "mypy", "pyright", "ruff", "flake8", "black", "tsc", "eslint", "prettier", "jest", "vitest", "tox", "nox"}
+_CHECKS = {"pytest", "mypy", "pyright", "ruff", "flake8", "black", "tsc", "eslint", "prettier", "jest", "vitest", "tox", "nox", "rspec"}
+_TESTS = {"pytest", "jest", "vitest", "tox", "nox", "rspec"}
+_PROJECT = re.compile(r"(?:\./)?(?:\.?venv/bin|node_modules/\.bin)/[A-Za-z0-9_.-]+")
+_NOT_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--no-run", "--list", "--listTests", "--if-present",
+            "--passWithNoTests", "--pass-with-no-tests", "--dry-run", "--just-print", "--fixtures", "--setup-plan"}
 _SUBCHECKS = {"go": {"test", "vet", "build", "fmt"}, "cargo": {"test", "check", "build", "clippy", "fmt"},
               "dotnet": {"test", "build", "format"}, "swift": {"test", "build"}, "mvn": {"test", "verify", "compile"},
               "make": {"test", "tests", "check", "lint", "build"}, "gradle": {"test", "check", "build"},
@@ -113,7 +120,7 @@ def read(text):
         elif c in "&|":
             double = text[i:i + 2] == c * 2
             clear &= double or c == "|"
-            finish("|" if c == "|" and not double else ";")
+            finish(c * (1 + double) if double or c == "|" else ";")
             i += double
         elif c in "$`<>(){}#!" and not (c in "{}!#" and word is not None):
             # Substitution, redirection and grouping. Keep reading, so a dangerous part is still found inside.
@@ -229,13 +236,15 @@ def _one(words, cwd, root, depth):
     if not words:
         return kinds or {"other"}
     program, args = _name(words[0]), words[1:]
-    if "/" in words[0] and not re.fullmatch(r"\./(?:gradlew|mvnw)|/(?:usr/)?bin/[a-z0-9]+", words[0]):
+    if "/" in words[0] and not _PROJECT.fullmatch(words[0]) and not re.fullmatch(r"\./(?:gradlew|mvnw)|/(?:usr/)?bin/[a-z0-9]+", words[0]):
         kinds.add("other")  # A program from an unusual place may only share the name.
     if program in _WRAPPERS:
         rest = list(args)
         while rest and (rest[0].startswith("-") or _ASSIGN.match(rest[0]) or rest[0][:1].isdigit()):
             rest.pop(0)
         return kinds | {"other"} | (_one(rest, cwd, root, depth) if rest else set())
+    if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:] and not args[1].startswith("-"):
+        return kinds | _one(args[1:], cwd, root, depth)
     if program == "eval":
         return kinds | {"other"} | (kinds_of(" ".join(args), cwd, root, depth + 1) if depth < 3 else set())
     if program in _SHELLS:
@@ -314,9 +323,37 @@ def kinds_of(command, cwd, root, depth=0):
     return kinds
 
 
+def _tested(words):
+    program, args = _name(words[0]), words[1:]
+    if program in ("uv", "poetry", "pdm", "pipenv", "hatch") and args[:1] == ["run"] and args[1:]:
+        return _tested(args[1:])
+    if _NOT_RUN & set(args) or program == "make" and any(re.match(r"-[a-z]*[nikqt]", a) for a in args):
+        return False
+    first = next((a for a in args if not a.startswith("-")), "")
+    if program in ("python", "python3"):
+        return args[:1] == ["-m"] and args[1:2] in (["pytest"], ["unittest"])
+    if program in _PACKAGES:
+        script = args[1] if args[:1] == ["run"] and len(args) > 1 else first
+        return script.split(":")[0] in ("test", "tests", "unit", "coverage")
+    return program in _TESTS or first in {"test", "tests", "verify"} & _SUBCHECKS.get(program.removesuffix("w") if program == "mvnw" else program, set())
+
+
+def tested(command, marked=False):
+    """Whether success of the whole command means that the project's tests passed. A pipe or ";" can hide a failure."""
+    if type(command) is not str or len(command) > MAX_COMMAND:
+        return False
+    parts, clear = read(command)
+    if not clear or not parts or any(connector not in ("&&", "") for _, connector in parts):
+        return False
+    mark = parts[-1][0] == ["echo", DONE]
+    if marked and not mark:
+        return False
+    return any(_tested(words) for words, _ in (parts[:-1] if mark else parts))
+
+
 def strictest(kinds, coding):
     """The one kind whose answer decides. Among equal answers, the more serious kind is reported."""
-    order = ("danger", "send", "install", "other", "tool", "web", "write", "save", "check", "helper", "look")
+    order = ("danger", "finish", "proved", "send", "install", "other", "tool", "web", "write", "save", "check", "helper", "look")
     return max(kinds, key=lambda kind: (ANSWERS.index(coding[kind]), -order.index(kind)))
 
 

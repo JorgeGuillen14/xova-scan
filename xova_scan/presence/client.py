@@ -7,7 +7,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import GITHUB_NOTICE, NOTICE, PRIVACY, __version__, transport
-from .commands import ANSWERS, KINDS, NEVER_AUTOMATIC
+from .commands import ANSWERS, FIXED, KINDS, NEVER_AUTOMATIC
 from .discover import changes, discover
 from .scope import Scope, root_info
 from .vault import MAX_ARCHIVED, MAX_ARCHIVE_BYTES, QueueFault, now
@@ -55,7 +55,7 @@ def _validate_bundle(pin, envelope, identity, prior, *, at):
     coding = definition.get("coding")
     if "coding" in definition:
         fields(coding, *KINDS)
-        require(all(answer in ANSWERS for answer in coding.values()) and coding["danger"] == "deny"
+        require(all(answer in FIXED.get(kind, ANSWERS) for kind, answer in coding.items())
                 and all(coding[kind] != "allow" for kind in NEVER_AUTOMATIC), "Unsupported permission in work policy", 403)
     if "told" in definition:
         require(type(definition["told"]) is list and 0 < len(definition["told"]) <= 40, "Unsupported rules in work policy", 403)

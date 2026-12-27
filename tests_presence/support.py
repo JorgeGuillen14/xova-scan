@@ -46,7 +46,7 @@ def compile_table(policy):
 
 
 CODING = {"write": "allow", "look": "allow", "check": "allow", "save": "allow", "install": "ask", "send": "approval",
-          "web": "ask", "helper": "allow", "tool": "ask", "danger": "deny", "other": "ask"}
+          "web": "ask", "helper": "allow", "tool": "ask", "danger": "deny", "other": "ask", "finish": "deny", "proved": "allow"}
 
 
 class Registry:
