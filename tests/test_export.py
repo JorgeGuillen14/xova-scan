@@ -14,7 +14,7 @@ from xova_scan.export import to_xova
 
 ENTRY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
 REQUIRED = {"entry_id", "tool_name", "owning_team", "added_on", "status"}
-ALLOWED = REQUIRED | {"source_object_id", "discovery_note"}
+ALLOWED = REQUIRED | {"source_object_id", "discovery_note", "package_identity"}
 
 
 def report(n_servers=3):
@@ -50,6 +50,17 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(e["status"], "under_review")
         db = next(e for e in doc["entries"] if e["tool_name"] == "srv0")
         self.assertIn("databases", db["discovery_note"])
+        self.assertEqual(db["package_identity"], "npm:@playwright/mcp")
+
+    def test_partial_or_conflicting_package_never_promoted(self):
+        for extra in ({}, {"package": "pypi:some-other-package"}):
+            rep = report()
+            rep["found"].append({"kind": "mcp_server", "name": "srv0", "where": "other", **extra})
+            entry = next(e for e in self.docs(rep)[0]["entries"] if e["tool_name"] == "srv0")
+            self.assertNotIn("package_identity", entry)
+
+    def test_duplicate_library_reports_grouped(self):
+        doc = self.docs()[0]
         lib = next(e for e in doc["entries"] if e["tool_name"] == "openai")
         self.assertIn("2 projects", lib["discovery_note"])
 

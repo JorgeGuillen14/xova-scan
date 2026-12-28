@@ -181,14 +181,14 @@ class DepthHostileTests(unittest.TestCase):
         ))
         text = self.run_json()
         for leak in ("SECRETQ1", "Hunter2Password", "Pr1vate", "alice.smith", "hunter2", "secretvalue99", "SECRETQ2",
-                     "sk_live_9f8a7b6c5d4e3f2a", "SECRETQ3"):
+                     "sk_live_9f8a7b6c5d4e3f2a", "SECRETQ3"):  # gitleaks:allow synthetic test fixture
             self.assertNotIn(leak, text)
         act = json.loads(text)["activity"]
         self.assertIn("corp.com", act["web_domains"])
         self.assertIn("wc", act["top_programs"])
 
     def test_common_key_formats_are_counted(self):
-        write(self.proj / "k.jsonl", "AKIAIOSFODNN7Q8W2E4R and sk_live_9f8a7b6c5d4e3f2a1b0c\n")
+        write(self.proj / "k.jsonl", "AKIAIOSFODNN7Q8W2E4R and sk_live_9f8a7b6c5d4e3f2a1b0c\n")  # gitleaks:allow synthetic test fixture
         self.assertEqual(json.loads(self.run_json())["activity"]["secrets_in_logs"], 2)
 
     @unittest.skipIf(os.name == "nt", "not supported on Windows")
@@ -335,7 +335,7 @@ class PathRedactionTests(unittest.TestCase):
     def test_key_shaped_folder_names_are_redacted_in_inventory_locations(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
-            tok = "sk_live_9f8a7b6c5d4e3f2a1b0c"
+            tok = "sk_live_9f8a7b6c5d4e3f2a1b0c"  # gitleaks:allow synthetic test fixture
             write(home / f"code/{tok}/package.json", json.dumps({"dependencies": {"openai": "1"}}))
             write(home / f"code/{tok}/.env", "OPENAI_API_KEY=x\n")
             r = scan(home=home, apps_dir=Path(tmp) / "none", roots=[home / "code"], with_activity=False)

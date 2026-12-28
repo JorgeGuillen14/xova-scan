@@ -11,10 +11,20 @@ jobs:
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: ${{ matrix.python }}
       - run: git config --global init.defaultBranch main
       - run: python -m unittest discover -s tests -v
       - run: python -m pip install . && xova-scan --no-activity --version
+      - name: Test opted-in Presence, its policy boundary and the offline update checks
+        run: |
+          python -m pip install ".[gateway]"
+          python -m pip check
+          python -m unittest discover -s tests_presence -v
+          python -I -m xova_scan.presence.cli privacy
+          python -I tools/build_bootstrap.py verify.pyz
+          python -I verify.pyz --help
