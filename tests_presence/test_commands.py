@@ -124,10 +124,25 @@ class CommandTests(unittest.TestCase):
             self.assertIn("other", self.kinds(command), command)
         (self.root / ".claude").mkdir(exist_ok=True)
         (self.root / "cfg").symlink_to(self.root / ".claude")
-        for command in ("prettier --write cfg/settings.local.json", "cd cfg && prettier --write settings.local.json"):
+        (self.root / "credentials.json").write_text("{}")
+        (self.root / "n1.txt").symlink_to(self.root / "credentials.json")
+        for command in ("prettier --write cfg/settings.local.json", "cd cfg && prettier --write settings.local.json", "prettier --write cfg",
+                        "prettier --write cfg/*.json", "prettier --write .claude", "cat n1.txt"):
             self.assertIn("other", self.kinds(command), command)
+        # pnpm keeps ordinary packages behind a hidden folder.
+        package = self.root / "node_modules/.pnpm/auth-x@1/node_modules/x"
+        package.mkdir(parents=True)
+        (package / ".env").write_text("")
+        (package / "index.js").write_text("")
+        (package / "plain").symlink_to(package / ".env")
+        (self.root / "node_modules/x").symlink_to(package)
+        for command in ("cat node_modules/x/index.js", "ls node_modules/x", "cd node_modules/x && ls"):
+            self.assertEqual(self.kinds(command), {"look"}, command)
+        self.assertIn("other", self.kinds("cat node_modules/x/plain"))
+        self.assertEqual(self.kinds("prettier --check 'src/*.js' deep"), {"check"})
         with patch.dict(os.environ, {"CDPATH": "/etc"}):
             self.assertIn("other", self.kinds("cd deep && ls"))
+            self.assertEqual(self.kinds("cd ./deep && ls"), {"look"})
         # Folder changes never hide what follows them, and never make the reading slow.
         self.assertIn("danger", self.kinds("cd a; cd b; cd c; cd d; cd e; cd f; cd g; cd h; cd i; xova-presence x"))
         nested = "cd a; cd b; cd c; cat " + "a " * 100

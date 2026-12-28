@@ -190,8 +190,12 @@ def inside(value, cwd, root):
             or any(piece == ".." or piece.startswith(".") or RESTRICTED.search(piece) for piece in pieces if piece)):
         return False
     try:
-        # A link may lead outside the folder, or to hidden settings under an ordinary name.
-        return not any(piece.startswith(".") for piece in (Path(cwd) / value).resolve().relative_to(Path(root).resolve()).parts)
+        # A link may lead outside the folder, or give hidden settings or a secret an ordinary name.
+        parts = (Path(cwd) / value).resolve().relative_to(Path(root).resolve()).parts
+        # pnpm links each package to node_modules/.pnpm/<package>, which is no more hidden than node_modules.
+        return not any((piece.startswith(".") or RESTRICTED.search(piece))
+                       and not (piece == ".pnpm" and parts[max(at - 1, 0)] == "node_modules")
+                       and parts[max(at - 2, 0):at] != ("node_modules", ".pnpm") for at, piece in enumerate(parts))
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -212,9 +216,12 @@ def _checking(program, args, cwd, root):
         if value == "/dev/null":
             continue
         try:
-            # Outside the folder this fails. A link can also give a protected file an ordinary name.
-            if _protected(str((Path(cwd) / value.split("::")[0]).resolve().relative_to(Path(root).resolve()))):
-                return False
+            # Outside the folder this fails. A link can also give protected settings, or their folder, an ordinary name.
+            named = value.split("::")[0]
+            for place in {named, re.split(r"[^/]*[*?\[{]", named)[0]}:  # The second is the folder a pattern starts in.
+                reached = (Path(cwd) / place).resolve().relative_to(Path(root).resolve())
+                if _protected(str(reached)) or any(piece.lower() in _HIDDEN for piece in reached.parts):
+                    return False
         except (OSError, RuntimeError, ValueError):
             return False
     if program == "vitest" and {"list", "init", "bench", "dev", "watch", "related"} & set(values):
@@ -425,9 +432,9 @@ def _one(words, cwd, root, depth):
 
 def _goes(words, cwd, root):
     """The folder that a plain "cd" leads to, or None. "cd -" goes back to a folder nobody can see from here."""
-    if os.environ.get("CDPATH"):
-        return None  # With this setting, the same words can lead to another folder.
-    return Path(cwd) / words[1] if len(words) == 2 and not words[1].startswith("-") and inside(words[1], cwd, root) else None
+    if len(words) != 2 or words[1].startswith("-") or os.environ.get("CDPATH") and not words[1].startswith(("/", "./")):
+        return None  # With CDPATH set, a bare name can lead to another folder.
+    return Path(cwd) / words[1] if inside(words[1], cwd, root) else None
 
 
 def kinds_of(command, cwd, root, depth=0):
