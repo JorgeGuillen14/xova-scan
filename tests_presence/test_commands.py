@@ -139,7 +139,14 @@ class CommandTests(unittest.TestCase):
         for command in ("cat node_modules/x/index.js", "ls node_modules/x", "cd node_modules/x && ls"):
             self.assertEqual(self.kinds(command), {"look"}, command)
         self.assertIn("other", self.kinds("cat node_modules/x/plain"))
-        self.assertEqual(self.kinds("prettier --check 'src/*.js' deep"), {"check"})
+        (self.root / "node_modules/.pnpm/token.txt").write_text("")
+        (self.root / "p1").symlink_to(self.root / "node_modules/.pnpm/token.txt")
+        self.assertIn("other", self.kinds("cat p1"))
+        for command in ("prettier --check 'src/*.js' deep", "pytest --ignore=.claude", "pytest --ignore=.git", "flake8 --exclude=.git", "ruff check . --exclude=.claude",
+                        "black --check . --exclude .git", "mypy --exclude .git .", "eslint --ignore-pattern .claude ."):
+            self.assertEqual(self.kinds(command), {"check"}, command)
+        for command in ("black --exclude x .claude", "eslint --ignore-pattern=x cfg", "black --exclude=x .claude"):
+            self.assertIn("other", self.kinds(command), command)
         with patch.dict(os.environ, {"CDPATH": "/etc"}):
             self.assertIn("other", self.kinds("cd deep && ls"))
             self.assertEqual(self.kinds("cd ./deep && ls"), {"look"})

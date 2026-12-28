@@ -40,6 +40,7 @@ _ERASERS = {"shred", "srm", "mkfs", "dd", "diskutil", "fdisk", "format", "shutdo
 _PROTECTED = re.compile(r"\.claude/settings|\.claude/rules/xova|\.codex/(?:hooks|config|rules)|\.cursor/hooks|"
                         r"\.cursor/rules/xova|\.git/hooks|core\.hookspath|/ClaudeCode/managed-settings", re.I)
 _HIDDEN = (".claude", ".codex", ".cursor", ".git")  # Where the tools and Git keep their settings.
+_LEFT_OUT = {"--ignore", "--ignore-glob", "--exclude", "--extend-exclude", "--ignore-pattern", "--testPathIgnorePatterns"}  # Skips what it names.
 _OFF = re.compile(r"--dangerously-|--yolo\b|bypassPermissions|disableAllHooks|--no-verify\b|^(?:HUSKY=0|HUSKY_SKIP_HOOKS=|SKIP=)")
 _ERASE_SQL = re.compile(r"\b(?:drop\s+(?:table|database|schema)|truncate\s+(?:table\s+)?\w|delete\s+from)\b", re.I)
 _DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "sqlcmd", "duckdb"}
@@ -195,7 +196,8 @@ def inside(value, cwd, root):
         # pnpm links each package to node_modules/.pnpm/<package>, which is no more hidden than node_modules.
         return not any((piece.startswith(".") or RESTRICTED.search(piece))
                        and not (piece == ".pnpm" and parts[max(at - 1, 0)] == "node_modules")
-                       and parts[max(at - 2, 0):at] != ("node_modules", ".pnpm") for at, piece in enumerate(parts))
+                       and not (parts[max(at - 2, 0):at] == ("node_modules", ".pnpm") and "@" in piece and piece[0] != ".")
+                       for at, piece in enumerate(parts))
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -209,7 +211,8 @@ def _checking(program, args, cwd, root):
     if any(re.search(r"[*?\[{]", piece) and piece.startswith(".") and any(fnmatch(name, piece.lower()) for name in _HIDDEN)
            for value in values for piece in value.split("/")):
         return False
-    for arg in args:
+    for before, arg in zip(["", *args], args):
+        left_out = (arg.partition("=")[0] if arg.startswith("-") else before) in _LEFT_OUT
         value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else re.sub(r"^-[A-Za-z](?=[/~.])", "", arg)
         if _LOADS.fullmatch(arg) or value.startswith("~") or ".." in re.split(r"[\\/]", value):
             return False
@@ -220,7 +223,7 @@ def _checking(program, args, cwd, root):
             named = value.split("::")[0]
             for place in {named, re.split(r"[^/]*[*?\[{]", named)[0]}:  # The second is the folder a pattern starts in.
                 reached = (Path(cwd) / place).resolve().relative_to(Path(root).resolve())
-                if _protected(str(reached)) or any(piece.lower() in _HIDDEN for piece in reached.parts):
+                if _protected(str(reached)) or not left_out and any(piece.lower() in _HIDDEN for piece in reached.parts):
                     return False
         except (OSError, RuntimeError, ValueError):
             return False
