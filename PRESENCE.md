@@ -30,9 +30,9 @@ This example uses a POSIX shell in an approved download directory. On Windows us
 python3 -m venv "$HOME/.local/share/xova-agent"
 PY="$HOME/.local/share/xova-agent/bin/python"
 "$PY" -I -m pip install --only-binary=:all: 'cryptography==50.0.2' 'keyring>=25.6,<27' 'mcp==1.30.0'
-"$PY" -I verify.pyz verify --manifest release.json --wheel xova_scan-0.6.0-py3-none-any.whl \
+"$PY" -I verify.pyz verify --manifest release.json --wheel xova_scan-0.7.0-py3-none-any.whl \
   --trusted-key="$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
-"$PY" -I verify.pyz install --gateway --manifest release.json --wheel xova_scan-0.6.0-py3-none-any.whl \
+"$PY" -I verify.pyz install --gateway --manifest release.json --wheel xova_scan-0.7.0-py3-none-any.whl \
   --trusted-key="$PUBLISHER_PIN" --min-serial "$MIN_SERIAL"
 "$PY" -I -m pip check
 ```
@@ -143,7 +143,7 @@ python -I tools/build_bootstrap.py "$OUT/verify.pyz"
 python -I -m pip wheel --no-deps --wheel-dir "$OUT" .
 python -I "$OUT/verify.pyz" init-key --key-file "$KEYDIR/publisher.key" > "$OUT/release.pub"
 python -I "$OUT/verify.pyz" sign --key-file "$KEYDIR/publisher.key" \
-  --wheel "$OUT/xova_scan-0.6.0-py3-none-any.whl" --serial 1 --manifest "$OUT/release.json"
+  --wheel "$OUT/xova_scan-0.7.0-py3-none-any.whl" --serial 1 --manifest "$OUT/release.json"
 ```
 
 Generate a key only at initial provisioning. Use a new manifest file, strictly increasing serial and version for an upgrade. To return to an earlier signed wheel, sign that earlier wheel again with a higher serial and `--rollback-from` naming the installed version. A release authorization expires after 30 days by default. A staged wheel is validated again before it runs.

@@ -1,6 +1,6 @@
 # xova-scan
 
-**Run the local scanner to find supported AI tools and review their access.** The one-shot `xova-scan` command keeps its results on your computer.
+**Find supported AI tools on your computer, what they can reach, and what they have been doing. One command, and its results stay on your machine.**
 
 The separate [XOVA Presence client](PRESENCE.md) is an opt-in work integration. Enrollment enables reporting to your organization. Read the collection notice and review your assigned scope before enabling it.
 
@@ -14,6 +14,47 @@ AI assistants and agents now run commands, edit files, open browsers and connect
 The one-shot scanner works on **macOS, Windows and Linux**, needs only **Python 3.11+**, and has **no dependencies**.
 
 ---
+
+## Mac quick start
+
+With the Mac owner's permission, keep the browser open and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JorgeGuillen14/xova-scan/master/mac.sh | /bin/bash
+```
+
+Review [the launcher](mac.sh) before running. It downloads a pinned scanner
+snapshot and a temporary Python 3.12 runtime via uv. Internet access is needed
+for setup. No Git, Homebrew or administrator access is required. It runs on
+macOS versions supported by uv and its Python runtime. It requests the live
+tab check below. Decline macOS Automation access to skip that browser.
+To avoid tab access entirely, use the CLI without `--open-tabs`.
+
+## Optional Mac discovery
+
+Run `xova-scan --mac-discovery --days 30` with the Mac user's permission.
+The scan reads local browser history to match known AI sites, including grok.com
+and the Grok routes on X. It checks available Safari, Firefox and Chromium
+history databases, Firefox extension records, bundled Safari extensions and Chromium extension manifests.
+It also checks current user executable names via libproc and supported site storage folder names. Add `--no-activity`
+to skip history, site storage and agent logs. No administrator privileges are required.
+
+Only catalog labels and coverage are added to the terminal and JSON report.
+No browser URLs, queries, profile names or process arguments are reported.
+These signals are separate from inventory, rules and team exports. Matching a
+site, process or extension name does not establish that someone sent a prompt.
+History can include synced devices. Disabled extensions and old versions can
+remain on disk. Private browsing, deleted history, unreadable or custom
+profiles, unbundled extensions, renamed tools, embedded features and unrecognized
+providers can be missed. Only listed sources were checked, possibly partially.
+Add `--open-tabs` for an optional read of tab addresses via macOS Automation
+in running Safari, Chrome, Brave, Edge, Arc, Opera, Chromium and Vivaldi.
+Availability depends on each browser's scripting support. This can include
+private windows. Only matched catalog labels are reported. Decline access
+to skip a browser. Firefox live tabs are unsupported. No prompts, page text
+or cookie contents are requested. Site storage uses folder names only and
+can be older than the visit window. Broad Chromium extension host access
+is a request in a manifest, not a verified grant. No settings are changed.
 
 ## Quick start
 
@@ -38,7 +79,7 @@ This is the scanner's real output on a demo machine built by [`examples/demo_mac
 
 <!-- demo-output-start -->
 ```
-xova-scan 0.6.0: 9 AI items on this machine, 5 problems
+xova-scan 0.7.0: 9 AI items on this machine, 5 problems
 
 What your AI can reach
   - databases: supabase
@@ -153,7 +194,7 @@ python3 -m xova_scan.cli --no-activity    # skip agent logs entirely (faster)
 ## What it promises (and tests)
 
 - **The one-shot scanner works offline.** It never opens a network connection.
-- **It never runs other programs**, not even git.
+- **Default scans run no other programs.** Only explicit live tab checks use /usr/bin/osascript.
 - **Secret values are never read into the report.** Only the names of the variables that hold them. Anything shaped like a key is redacted, even inside names and paths.
 - **It never says a key file is safe.** Git ignore rules are too subtle to judge reliably, so it gives you the command to check instead.
 - **It won't crash or hang on odd files** (huge, binary, malformed, special files).
@@ -163,7 +204,7 @@ Each promise is covered by the test suite (`python3 -m unittest discover -s test
 
 ## What it doesn't do
 
-- It can't see AI that runs only in the cloud or in a browser tab without a local trace (for example ChatGPT on the web). It notices AWS, Azure and Google Cloud are set up on the machine, but never reads inside them.
+- It can miss cloud or embedded AI without a supported local signal. It notices AWS, Azure and Google Cloud are set up on the machine, but never reads inside them.
 - Agent activity covers Claude Code, Codex and Claude Desktop logs today. Other agents' activity isn't read yet.
 - Finding nothing does not prove there's no AI on the machine.
 
