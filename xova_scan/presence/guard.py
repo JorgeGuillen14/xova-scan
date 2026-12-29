@@ -63,7 +63,7 @@ def forward(line, ask):
         elif method != "tools/call":
             reason = ask({"name": method, "arguments": params if type(params) is dict else {}})
         elif type(params) is not dict or type(params.get("name")) is not str or type(params.get("arguments") or {}) is not dict \
-                or len({key.casefold() for key in params}) != len(params):
+                or any(key not in ("name", "arguments") and key.casefold() in ("name", "arguments") for key in params):
             reason = UNSURE
         else:
             reason = ask(params)

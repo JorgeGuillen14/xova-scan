@@ -84,6 +84,8 @@ def test_a_name_in_other_letters_never_slips_through():
     assert "METHOD" not in json.loads(onward)
     onward, answer = guard.forward(b'{"id":1,"method":"tools/call","params":{"name":"read","Name":"delete"}}', lambda params: None)
     assert onward is None and answer["result"]["isError"]
+    onward, answer = guard.forward(b'{"id":1,"method":"tools/call","params":{"name":"run","Arguments":{"cmd":"rm"}}}', lambda params: None)
+    assert onward is None and answer["result"]["isError"], "The policy would not have seen these arguments"
 
 
 def test_a_refusal_without_words_is_still_a_refusal():

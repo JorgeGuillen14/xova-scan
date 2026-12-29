@@ -36,14 +36,32 @@ def _quoted(path):
     return f'"{text}"'
 
 
+def _real(path):
+    """The place as macOS stores it. A Mac takes "Library" and "library" for the same folder, so comparing typed names is not enough."""
+    path = Path(path).resolve()
+    if sys.platform != "darwin":
+        return path
+    import fcntl
+    try:
+        place = os.open(path, os.O_EVTONLY | os.O_NONBLOCK)
+    except OSError:
+        return path  # It does not exist, or macOS keeps it closed.
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(place, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
+    except OSError:
+        return path
+    finally:
+        os.close(place)
+
+
 def profile(folders, home, label, offline=False, *, keep=(), private=()):
     """Later rules win, so the exceptions follow the general refusal."""
     noted = f'(with message "{label}")'
     # Some people keep the real file elsewhere and link to it. macOS looks at the real place.
-    secrets = {s: list(dict.fromkeys([home / s, (home / s).resolve()])) for s in SECRETS}
+    secrets = {s: list(dict.fromkeys([home / s, _real(home / s)])) for s in SECRETS}
     # Naming one program's folder opens it. Naming a folder that holds several, such as .config, does not open the keys in it.
     closed = [p for s, places in secrets.items() for p in places if any(p != k and p.is_relative_to(k) for k in keep)
-              and not (s in OWN_KEY and home / OWN_KEY[s] in keep)]
+              and not (s in OWN_KEY and _real(home / OWN_KEY[s]) in keep)]
     return "\n".join([
         "(version 1)", "(allow default)", f"(deny file-write* {noted})",
         "(allow file-write* " + " ".join(f"(subpath {_quoted(f)})" for f in folders) + ' (regex #"^/dev/"))',
@@ -87,8 +105,8 @@ def narrow(keep, home, private):
     """A folder that a person named. Never one that holds the whole home or XOVA's own records. Keys inside it stay closed (profile)."""
     found = []
     for folder in keep:
-        folder = Path(folder).resolve(strict=True)
-        require(folder.is_dir() and not any(Path(p).resolve().is_relative_to(folder) for p in (home, private)),
+        folder = _real(Path(folder).resolve(strict=True))
+        require(folder.is_dir() and not any(_real(p).is_relative_to(folder) for p in (home, private)),
                 "Name a smaller folder. This one holds your whole home or XOVA's own records")
         found.append(folder)
     return found
@@ -96,33 +114,33 @@ def narrow(keep, home, private):
 
 def run(directory, pilot, name, program, keep=(), offline=False):
     require(sys.platform == "darwin", "This needs macOS")
-    home, private = Path.home().resolve(), Path(directory).resolve()
+    home, private = _real(Path.home()), _real(directory)
     keep = narrow(keep, home, private)
     with Vault(directory, pilot=pilot) as vault:
         client = Client(vault)
         client.poll()
         require(client.cached()["policy"]["mode"] != "observe", "This needs an approved policy that controls work", 409)
-        work = Path(client.scope.directory).resolve()
-    label, since = "xova-" + uuid.uuid4().hex, time.time() - 1
-    # A new, private folder for temporary files. The usual one is a setting that the caller could point anywhere.
-    with tempfile.TemporaryDirectory(prefix="xova-") as scratch:
-        limits = profile([work, Path(scratch).resolve()], home, label, offline, keep=keep, private=[private])
-        # Ctrl-C belongs to the program. XOVA stays to record what was stopped. The program does not inherit this.
-        before = signal.signal(signal.SIGINT, lambda *_: None)
-        try:
+        work = _real(client.scope.directory)
+    # Ctrl-C belongs to the program. XOVA stays until it has recorded what was stopped. The program does not inherit this.
+    before = signal.signal(signal.SIGINT, lambda *_: None)
+    try:
+        label, since = "xova-" + uuid.uuid4().hex, time.time() - 1
+        # A new, private folder for temporary files. The usual one is a setting that the caller could point anywhere.
+        with tempfile.TemporaryDirectory(prefix="xova-") as scratch:
+            limits = profile([work, _real(scratch)], home, label, offline, keep=keep, private=[private])
             done = subprocess.run(["/usr/bin/sandbox-exec", "-p", limits, *program], env={**os.environ, "TMPDIR": scratch})
-        finally:
-            signal.signal(signal.SIGINT, before)
-    time.sleep(1)  # The system log follows a moment later.
-    attempts = stopped(label, since)
-    if attempts:
-        with Vault(directory, pilot=pilot) as vault, vault.exclusive():
-            gate = Gateway(Client(vault), tool=POINT, point=POINT, session=label)
+        time.sleep(1)  # The system log follows a moment later.
+        attempts = stopped(label, since)
+        if attempts:
+            with Vault(directory, pilot=pilot) as vault, vault.exclusive():
+                gate = Gateway(Client(vault), tool=POINT, point=POINT, session=label)
+                for kind, place in attempts[:MOST]:
+                    result = gate.dispatch("execute", "", extra=[name, kind, place], kinds={"danger"}, zone="outside", can_ask=False, shown=kind)
+                    if result.get("status") != "blocked":
+                        raise Refusal(503, "XOVA could not record what was stopped")
+            print(f"XOVA: macOS stopped {len(attempts)} attempt(s) outside the approved limits. {min(len(attempts), MOST)} are in the record:", file=sys.stderr)
             for kind, place in attempts[:MOST]:
-                result = gate.dispatch("execute", "", extra=[name, kind, place], kinds={"danger"}, zone="outside", can_ask=False, shown=kind)
-                if result.get("status") != "blocked":
-                    raise Refusal(503, "XOVA could not record what was stopped")
-        print(f"XOVA: macOS stopped {len(attempts)} attempt(s) outside the approved limits. {min(len(attempts), MOST)} are in the record:", file=sys.stderr)
-        for kind, place in attempts[:MOST]:
-            print(f"  {kind} {place}", file=sys.stderr)
-    return done.returncode
+                print(f"  {kind} {place}", file=sys.stderr)
+        return done.returncode
+    finally:
+        signal.signal(signal.SIGINT, before)

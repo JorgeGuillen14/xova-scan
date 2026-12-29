@@ -163,8 +163,9 @@ def _jobs(home, rep, commands):
         found = calls.search(text) or _says(Path(words[0]).name) or MAKERS.match(str(job.get("Label", "")))
         inner = []
         for word in words:
+            inner.append(word)  # The whole word too: a folder name can hold spaces.
             try:
-                inner += [word, *shlex.split(word)]  # The whole word too: a folder name can hold spaces.
+                inner += shlex.split(word)
             except ValueError:
                 pass
         for word in dict.fromkeys(inner):

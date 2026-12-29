@@ -92,6 +92,32 @@ def test_a_wide_named_folder_does_not_open_the_keys_in_it(tmp_path):
 
 
 @mac
+def test_other_letters_name_the_same_folder(tmp_path):
+    home, other = tmp_path / "home", tmp_path / "HOME"
+    key = home / ".config/gh/hosts.yml"
+    key.parent.mkdir(parents=True)
+    key.write_text("synthetic")
+    (home / "vault").mkdir()
+    if not other.exists():
+        pytest.skip("This disk tells the letters apart")
+    with pytest.raises(Refusal):
+        contain.narrow([other], home, home / "vault")
+    keep = contain.narrow([home / ".CONFIG"], home, home / "vault")
+    assert "synthetic" not in inside(tmp_path, "/bin/cat", str(key), keep=keep).stdout
+
+
+@mac
+def test_a_linked_program_folder_opens_when_it_is_named(tmp_path):
+    real = tmp_path / "dotfiles/hermes"
+    real.mkdir(parents=True)
+    (real / ".env").write_text("synthetic")
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/.hermes").symlink_to(real)
+    keep = contain.narrow([tmp_path / "home/.hermes"], tmp_path / "home", tmp_path / "work")
+    assert inside(tmp_path, "/bin/cat", str(real / ".env"), keep=keep).stdout == "synthetic"
+
+
+@mac
 def test_keys_behind_a_link_stay_unread(tmp_path):
     real = tmp_path / "dotfiles/aws"
     real.mkdir(parents=True)
