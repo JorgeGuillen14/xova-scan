@@ -36,7 +36,7 @@ def _quoted(path):
     return f'"{text}"'
 
 
-def _real(path):
+def _real(path, sure=False):
     """The place as macOS stores it. A Mac takes "Library" and "library" for the same folder, so comparing typed names is not enough."""
     path = Path(path).resolve()
     if sys.platform != "darwin":
@@ -44,8 +44,9 @@ def _real(path):
     import fcntl
     try:
         place = os.open(path, os.O_EVTONLY | os.O_NONBLOCK)
-    except OSError:
-        return path  # It does not exist, or macOS keeps it closed.
+    except OSError:  # It does not exist, or macOS keeps it closed.
+        require(not sure, "XOVA cannot open this folder to check it. Name another one")
+        return path
     try:
         return Path(os.fsdecode(fcntl.fcntl(place, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
     except OSError:
@@ -105,7 +106,7 @@ def narrow(keep, home, private):
     """A folder that a person named. Never one that holds the whole home or XOVA's own records. Keys inside it stay closed (profile)."""
     found = []
     for folder in keep:
-        folder = _real(Path(folder).resolve(strict=True))
+        folder = _real(Path(folder).resolve(strict=True), sure=True)
         require(folder.is_dir() and not any(_real(p).is_relative_to(folder) for p in (home, private)),
                 "Name a smaller folder. This one holds your whole home or XOVA's own records")
         found.append(folder)

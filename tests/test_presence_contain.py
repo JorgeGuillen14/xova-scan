@@ -107,6 +107,18 @@ def test_other_letters_name_the_same_folder(tmp_path):
 
 
 @mac
+def test_a_folder_that_cannot_be_checked_is_not_opened(tmp_path):
+    folder = tmp_path / "home/.config"
+    folder.mkdir(parents=True)
+    folder.chmod(0o311)
+    try:
+        with pytest.raises(Refusal, match="cannot open this folder"):
+            contain.narrow([folder], tmp_path / "home", tmp_path / "work")
+    finally:
+        folder.chmod(0o755)
+
+
+@mac
 def test_a_linked_program_folder_opens_when_it_is_named(tmp_path):
     real = tmp_path / "dotfiles/hermes"
     real.mkdir(parents=True)
