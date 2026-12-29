@@ -253,6 +253,8 @@ def main(argv=None):
     p.add_argument("--no-activity", action="store_true", help="skip agent logs and browser history")
     p.add_argument("--export-xova", metavar="DIR", help="write XOVA inventory import files (Not reviewed) to DIR")
     p.add_argument("--team", help="XOVA department ID that will own the imported entries (required with --export-xova)")
+    p.add_argument("--evidence", action="store_true",
+                   help="on a Mac, also find AI by what each program says it is: agents, plugins, add-ons, jobs and models")
     p.add_argument("--days", type=int, default=30, help="how many days of agent activity to read (default 30)")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)
     p.add_argument("--apps", default="/Applications", help=argparse.SUPPRESS)
@@ -275,7 +277,7 @@ def main(argv=None):
         if not 1 <= a.days <= 36500:
             p.error("choose 1 to 36500 days")
     report = scan(home=a.home, apps_dir=a.apps, roots=a.roots or None, rules=rules,
-                  with_activity=not a.no_activity, days=a.days, mac_discovery=a.mac_discovery, open_tabs=a.open_tabs)
+                  with_activity=not a.no_activity, days=a.days, mac_discovery=a.mac_discovery, open_tabs=a.open_tabs, evidence=a.evidence)
     if a.export_xova:
         import datetime
         import platform as _platform

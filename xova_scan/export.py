@@ -11,7 +11,8 @@ SOURCE_SYSTEM = "xova-scan"
 MAX_ENTRIES = 25
 MAX_NOTE = 1000  # XOVA's discovery_note limit
 SYSTEM_KINDS = {"mcp_server": "MCP server", "ai_app": "AI app", "ai_cli": "AI command-line tool",
-                "ai_library": "AI library"}
+                "ai_library": "AI library", "custom_agent": "Custom AI agent", "plugin": "AI plugin", "editor_extension": "AI editor add-on",
+                "browser_extension": "AI browser add-on", "scheduled_job": "Scheduled job that runs AI", "local_model": "AI model file"}
 
 
 def _slug(text: str) -> str:
