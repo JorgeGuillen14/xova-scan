@@ -13,11 +13,15 @@ import uuid
 
 from .hook import MAX_INPUT, _unique, evaluate
 
+# What an app needs to start, stay connected and see what is offered. Everything else is an action, also a method that is new or unknown.
+FREE = {"initialize", "ping", "tools/list", "resources/list", "resources/templates/list", "prompts/list", "logging/setLevel"}
 UNSURE = "XOVA could not verify work access. Check the service or contact your reviewer."
 
 
-def _refusal(identifier, message):
-    return {"jsonrpc": "2.0", "id": identifier, "result": {"content": [{"type": "text", "text": message}], "isError": True}}
+def _refusal(identifier, message, method):
+    if method == "tools/call":
+        return {"jsonrpc": "2.0", "id": identifier, "result": {"content": [{"type": "text", "text": message}], "isError": True}}
+    return {"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": message}}
 
 
 def check(directory, pilot, session, server, params):
@@ -46,14 +50,21 @@ def forward(line, ask):
             return None, None
     except (ValueError, RecursionError):
         return None, None
-    if data.get("method") == "tools/call":
-        params, identifier = data.get("params"), data.get("id")
-        if type(params) is not dict or type(params.get("name")) is not str or type(params.get("arguments") or {}) is not dict:
+    method, identifier = data.get("method"), data.get("id")
+    answers = method is None and identifier is not None and ("result" in data or "error" in data)  # The app answers the program.
+    notes = type(method) is str and method.startswith("notifications/") and "id" not in data
+    if not (answers or notes or type(method) is str and method in FREE):
+        params = data.get("params")
+        if type(method) is not str:
+            reason = UNSURE
+        elif method != "tools/call":
+            reason = ask({"name": method, "arguments": params if type(params) is dict else {}})
+        elif type(params) is not dict or type(params.get("name")) is not str or type(params.get("arguments") or {}) is not dict:
             reason = UNSURE
         else:
             reason = ask(params)
         if reason:
-            return None, _refusal(identifier, reason) if identifier is not None else None
+            return None, _refusal(identifier, reason, method) if identifier is not None else None
     return json.dumps(data, separators=(",", ":")).encode() + b"\n", None
 
 

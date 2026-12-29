@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -19,7 +20,10 @@ from .gateway import Gateway
 from .vault import Vault
 from .wire import Refusal, require
 
-SECRETS = (".ssh", ".aws", ".azure", ".config/gcloud", ".gnupg", ".kube", ".docker/config.json", ".netrc", "Library/Keychains")
+SECRETS = (".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".config/op", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".npmrc", ".pypirc",
+           ".git-credentials", ".config/git/credentials", ".cargo/credentials.toml", ".terraform.d", ".config/anthropic", ".claude", ".claude.json",
+           ".codex", ".cursor", ".gemini", ".hermes/.env", "Library/Keychains", "Library/Cookies", "Library/Application Support/Claude",
+           "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox")
 POINT = "os-sandbox"
 MOST = 20
 
@@ -30,14 +34,19 @@ def _quoted(path):
     return f'"{text}"'
 
 
-def profile(folders, home, label, offline=False):
+def profile(folders, home, label, offline=False, *, keep=(), private=()):
     """Later rules win, so the exceptions follow the general refusal."""
     noted = f'(with message "{label}")'
     return "\n".join([
         "(version 1)", "(allow default)", f"(deny file-write* {noted})",
         "(allow file-write* " + " ".join(f"(subpath {_quoted(f)})" for f in folders) + ' (regex #"^/dev/"))',
         f"(deny file-read* file-write* {noted} " + " ".join(f"(subpath {_quoted(home / s)})" for s in SECRETS) + ")",
-        *([f'(deny network-outbound {noted})', '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'] if offline else [])])
+        *(f"(allow file-read* file-write* (subpath {_quoted(k)}))" for k in keep),
+        *(f"(deny file-read* file-write* {noted} (subpath {_quoted(p)}))" for p in private),
+        # Another program could otherwise do the work without these limits.
+        f"(deny appleevent-send {noted})", f"(deny lsopen {noted})",
+        *([f'(deny network-outbound {noted})', '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'] if offline else []),
+        f'(deny network-outbound {noted} (remote unix-socket (path-regex #"[Dd]ocker.*[.]sock$")))'])
 
 
 def stopped(label, since):
@@ -56,16 +65,31 @@ def stopped(label, since):
     return found
 
 
+def narrow(keep, home, private):
+    """A folder that a person named. Never one that holds the whole home, the keys or XOVA's own records."""
+    found = []
+    for folder in keep:
+        folder = Path(folder).resolve(strict=True)
+        require(folder.is_dir() and not any(Path(p).resolve().is_relative_to(folder) for p in (home, private)),
+                "Name a smaller folder. This one holds your whole home or XOVA's own records")
+        found.append(folder)
+    return found
+
+
 def run(directory, pilot, name, program, keep=(), offline=False):
     require(sys.platform == "darwin", "This needs macOS")
+    home, private = Path.home().resolve(), Path(directory).resolve()
+    keep = narrow(keep, home, private)
     with Vault(directory, pilot=pilot) as vault:
         client = Client(vault)
         client.poll()
         require(client.cached()["policy"]["mode"] != "observe", "This needs an approved policy that controls work", 409)
         work = Path(client.scope.directory).resolve()
-    folders = [work, Path(os.environ.get("TMPDIR", "/tmp")).resolve(), *(Path(k).resolve(strict=True) for k in keep)]
     label, since = "xova-" + uuid.uuid4().hex, time.time() - 1
-    done = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile(folders, Path.home().resolve(), label, offline), *program])
+    # A new, private folder for temporary files. The usual one is a setting that the caller could point anywhere.
+    with tempfile.TemporaryDirectory(prefix="xova-") as scratch:
+        limits = profile([work, Path(scratch).resolve()], home, label, offline, keep=keep, private=[private])
+        done = subprocess.run(["/usr/bin/sandbox-exec", "-p", limits, *program], env={**os.environ, "TMPDIR": scratch})
     time.sleep(1)  # The system log follows a moment later.
     attempts = stopped(label, since)
     if attempts:
@@ -75,7 +99,7 @@ def run(directory, pilot, name, program, keep=(), offline=False):
                 result = gate.dispatch("execute", "", extra=[name, kind, place], kinds={"danger"}, zone="outside", can_ask=False, shown=kind)
                 if result.get("status") != "blocked":
                     raise Refusal(503, "XOVA could not record what was stopped")
-        print(f"XOVA: macOS stopped {len(attempts)} attempt(s) outside the approved limits:", file=sys.stderr)
+        print(f"XOVA: macOS stopped {len(attempts)} attempt(s) outside the approved limits. {min(len(attempts), MOST)} are in the record:", file=sys.stderr)
         for kind, place in attempts[:MOST]:
             print(f"  {kind} {place}", file=sys.stderr)
     return done.returncode

@@ -53,3 +53,22 @@ def test_without_a_working_connection_nothing_runs(tmp_path):
     out = io.BytesIO()
     guard.run(tmp_path / "no vault", True, "files", REAL, io.BytesIO(call("read")), out)
     assert json.loads(out.getvalue())["result"] == {"content": [{"type": "text", "text": guard.UNSURE}], "isError": True}
+
+
+@pytest.mark.parametrize("method", ["resources/read", "prompts/get", "completion/complete", "vendor/erase", "Tools/Call"])
+def test_every_other_method_is_checked_too(monkeypatch, method):
+    asked = []
+    monkeypatch.setattr(guard, "check", lambda directory, pilot, session, server, params: asked.append(params["name"]) or "Blocked")
+    out = io.BytesIO()
+    guard.run(None, True, "files", REAL, io.BytesIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).encode() + b"\n"), out)
+    assert asked == [method] and json.loads(out.getvalue()) == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Blocked"}}
+
+
+@pytest.mark.parametrize("message", [{"id": 1, "method": 7}, {"id": 1}, {"method": None}])
+def test_a_message_without_a_clear_method_never_passes(monkeypatch, message):
+    assert all("error" in said for said in through(monkeypatch, json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"))
+
+
+def test_the_app_can_answer_the_program_and_send_notes(monkeypatch):
+    messages = [{"jsonrpc": "2.0", "id": 3, "result": {}}, {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    assert through(monkeypatch, *[json.dumps(m).encode() + b"\n" for m in messages], reason="Blocked") == messages

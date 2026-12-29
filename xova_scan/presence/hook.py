@@ -164,7 +164,7 @@ def evaluate(vault, raw, tool="claude-code"):
             return finish.ran(client, tool, data) if name == "PostToolUse" else finish.stop(client, tool, point, data)
         require(cwd.is_absolute() and cwd.resolve(strict=True).is_relative_to(scope.directory),
                 "Open the approved work folder first")
-        if name in ["mcp__xova__" + own for own in OWN]:
+        if tool != "mcp-guard" and name in ["mcp__xova__" + own for own in OWN]:
             return answer(tool, "allow")  # These calls use their own named execution point.
         action, file, kinds, zone = _work(tool, name, values, cwd, scope)
         point = next(point for point, owner in HOOKS.items() if owner == tool)
