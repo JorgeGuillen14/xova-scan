@@ -38,6 +38,9 @@ AI_LIBRARIES = {
     "@huggingface/inference", "sentence-transformers", "dspy", "dspy-ai", "instructor", "pydantic-ai",
     "mcp", "@modelcontextprotocol/sdk", "fastmcp", "@aws-sdk/client-bedrock-runtime",
     "@azure/openai", "openai-agents", "@openai/agents", "smolagents", "haystack-ai",
+    # What runs, trains or stores models, and not only what calls them.
+    "torch", "tensorflow", "keras", "jax", "mlx", "mlx-lm", "onnxruntime", "vllm", "llama-cpp-python", "ctransformers", "diffusers", "accelerate",
+    "peft", "tokenizers", "tiktoken", "safetensors", "chromadb", "faiss-cpu", "qdrant-client", "pinecone", "weaviate-client",
 }
 
 ENV_LINE = re.compile(r"^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=")
@@ -715,7 +718,7 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
     _scan_projects(roots, rep, {p for _, p in sources}, home)
     if system == "Darwin" and evidence:
         from .evidence import look
-        look(home, Path(apps_dir), rep, AI_LIBRARIES, AI_CLIS, lambda client, path: _scan_mcp_file(client, path, rep))
+        look(home, Path(apps_dir), rep, AI_LIBRARIES, AI_CLIS)
     _posture(home, rep)
     act = None
     if with_activity:

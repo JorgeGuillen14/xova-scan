@@ -18,7 +18,8 @@ WORDS = re.compile(r"\b(?:ai|a\.i\.|gpt|chatgpt|llms?|genai|(?:large )?language 
                    r"model context protocol|mcp|openai|anthropic|claude|gemini|copilot|codex|ollama|mistral|deepseek|perplexity)\b", re.I)
 SERVICES = re.compile(r"\b(?:api\.openai\.com|chatgpt\.com|api\.anthropic\.com|claude\.ai|claude\.com|generativelanguage\.googleapis\.com|gemini\.google\.com|"
                       r"api\.mistral\.ai|api\.groq\.com|openrouter\.ai|api\.x\.ai|api\.deepseek\.com|api\.perplexity\.ai|localhost:11434|127\.0\.0\.1:11434)\b", re.I)
-MAKERS = re.compile(r"^(?:com\.openai|com\.anthropic|ai\.|com\.[a-z0-9-]*ai\.)", re.I)
+MAKERS = re.compile(r"^(?:com\.openai|com\.anthropic|com\.apple\.(?:siri\.|generative)|ai\.|com\.[a-z0-9-]*ai\.)", re.I)
+TOOL_ONLY = {"mcp", "fastmcp", "@modelcontextprotocol/sdk"}  # A program can offer tools to an AI without being one.
 IMPORTS = re.compile(r"^\s*(?:import|from)\s+(?:openai|anthropic|claude_agent_sdk|google\.genai|google\.generativeai|langchain\w*|litellm|ollama|transformers|"
                      r"llama_index|crewai|autogen\w*|mistralai|cohere|groq)\b|require\(['\"](?:openai|@anthropic-ai/[\w-]+)['\"]\)", re.M)
 
@@ -69,44 +70,62 @@ def _agents(home, rep):
                 rep.add("custom_agent", path.stem, f"{tool}: {path}")
 
 
-def _plugins(home, rep, mcp):
-    listed = _json(home / ".claude/plugins/installed_plugins.json") or {}
-    for key, copies in sorted((listed.get("plugins") or {}).items()) if isinstance(listed.get("plugins"), dict) else ():
-        rep.add("plugin", key.rsplit("@", 1)[0], f"Claude Code: {key}")
-        for copy in copies if isinstance(copies, list) else ():
-            place = copy.get("installPath") if isinstance(copy, dict) else None
-            if isinstance(place, str) and (Path(place) / ".mcp.json").is_file():
-                mcp("Claude Code plugin", Path(place) / ".mcp.json")
-    config = home / ".codex/config.toml"
-    try:
-        import tomllib
-        data = tomllib.loads(config.read_text(encoding="utf-8")) if config.stat().st_size <= LIMIT else {}
-    except (OSError, ValueError, ImportError):
-        data = {}
-    for key, value in sorted((data.get("plugins") or {}).items()) if isinstance(data.get("plugins"), dict) else ():
-        if not isinstance(value, dict) or value.get("enabled", True):
-            rep.add("plugin", key.rsplit("@", 1)[0], f"Codex: {key}")
+def _plugins(home, rep):
+    """Add-ons for AI tools. Each one describes itself in plugin.json. Older versions of one add-on count once."""
+    places = [("Claude Code", home / ".claude/plugins/cache", "*/*/*"), ("Claude Code", home / ".claude/plugins/synced", "*/*"),
+              ("Codex", home / ".codex/plugins/cache", "*/*/*"), ("Cursor", home / ".cursor/plugins/cache", "*/*/*")]
+    seen = set()
+    for tool, root, shape in places:
+        for folder in sorted(root.glob(shape), reverse=True) if root.is_dir() else ():
+            about = next((d for d in map(_json, [folder / "plugin.json", *sorted(folder.glob(".*-plugin/plugin.json"))]) if d), None)
+            if not about or not isinstance(about.get("name"), str) or (tool, about["name"]) in seen:
+                continue
+            seen.add((tool, about["name"]))
+            rep.add("plugin", about["name"][:100], f"{tool}: {folder}")
+            for agent in sorted((folder / "agents").glob("*.md")) if (folder / "agents").is_dir() else ():
+                rep.add("custom_agent", agent.stem, f"{tool}: {agent}")
+    listed = (_json(home / ".claude/plugins/installed_plugins.json") or {}).get("plugins")
+    for key in sorted(listed) if isinstance(listed, dict) else ():  # Some add-ons do not describe themselves.
+        if ("Claude Code", key.rsplit("@", 1)[0]) not in seen:
+            rep.add("plugin", key.rsplit("@", 1)[0], f"Claude Code: {key}")
     # Claude's own app keeps add-ons that can act as small tool servers.
     for folder in _inside(home / "Library/Application Support/Claude/Claude Extensions"):
         if about := _json(folder / "manifest.json"):
             rep.add("plugin", str(about.get("display_name") or about.get("name") or folder.name)[:100], f"Claude app: {folder.name}")
 
 
+def _connectors(home, rep):
+    """Online services that the person's Claude account has connected. The file keeps only their names."""
+    listed = (_json(home / ".claude.json") or {}).get("claudeAiMcpEverConnected")
+    for name in listed if isinstance(listed, list) else ():
+        if isinstance(name, str):
+            rep.add("mcp_server", name.removeprefix("claude.ai ")[:100], "claude.ai connector")
+
+
+def _helpers(home, rep):
+    """Apps that an AI tool keeps in its own folder, for example to control the screen."""
+    for tool in (".claude", ".codex", ".cursor", ".gemini"):
+        for app in sorted((home / tool).glob("*/*.app")):
+            rep.add("ai_app", app.stem, str(app))
+
+
 def _editor_extensions(home, rep, libraries):
-    for editor in (".vscode", ".cursor", ".windsurf", ".antigravity", ".vscode-insiders"):
-        for folder in _inside(home / editor / "extensions"):
+    # An editor can also bring its own. Editors that are AI themselves are already on the list as one thing.
+    built_in = [p / "Contents/Resources/app/extensions" for p in _inside(Path("/Applications")) if p.suffix == ".app"
+                and p.stem.casefold() not in {f["name"].casefold() for f in rep.found if f["kind"] == "ai_app"}]
+    for place in [home / editor / "extensions" for editor in (".vscode", ".cursor", ".windsurf", ".antigravity", ".vscode-insiders")] + built_in:
+        for folder in _inside(place):
             about = _json(folder / "package.json")
             if not about:
                 continue
             offers = about.get("contributes") if isinstance(about.get("contributes"), dict) else {}
-            # Many ordinary add-ons lend a function to an AI ("languageModelTools"). That does not make them AI.
-            acts = any(k in offers for k in ("chatParticipants", "languageModels", "mcpServerDefinitionProviders", "languageModelChatProviders"))
-            kinds = {str(c).lower() for c in about.get("categories") or ()}
-            if acts or kinds & {"ai", "chat"} or _says(about.get("displayName"), about.get("description")) \
+            # Many ordinary add-ons lend a function to an AI, or list themselves under "AI" in the shop. That does not make them AI.
+            acts = any(k in offers for k in ("languageModels", "languageModelChatProviders"))
+            if acts or _says(about.get("displayName"), about.get("description")) \
                     or _uses(about.get("dependencies"), libraries):
                 name = about.get("displayName")
                 name = about.get("name") if not isinstance(name, str) or name.startswith("%") else name
-                rep.add("editor_extension", str(name)[:100], f"{editor[1:]}: {folder.name}")
+                rep.add("editor_extension", str(name)[:100], f"{place.parent.name.lstrip('.')}: {folder}")
 
 
 def _browser_extensions(home, rep):
@@ -175,6 +194,26 @@ def _models(home, rep):
                     rep.add("local_model", f"{folder.name}/{model.name}", f"{label}: {model}")
 
 
+def _project(path):
+    """A command can be a short script that starts a program somewhere else. That program's folder describes it."""
+    try:
+        with path.open("rb") as stream:
+            text = stream.read(2000)
+    except OSError:
+        return None
+    if not text.startswith(b"#!"):
+        return None
+    for found in re.findall(r"/[^\s\"'$]+", text.decode("utf-8", "replace")):
+        for folder in list(Path(found).parents)[:4]:
+            try:
+                about = (folder / "pyproject.toml").read_text(encoding="utf-8")[:LIMIT] if (folder / "pyproject.toml").is_file() else ""
+            except (OSError, UnicodeError):
+                continue
+            if about:
+                return [m for m in re.findall(r'^(?:name|description)\s*=\s*"([^"]*)"', about, re.M)]
+    return None
+
+
 def _programs(home, rep, libraries):
     """Command-line programs and shared libraries, from the description that each package carries."""
     seen = {(f["kind"], os.path.realpath(f["where"])) for f in rep.found}
@@ -185,20 +224,28 @@ def _programs(home, rep, libraries):
             real = Path(os.path.realpath(path))
             if ("ai_cli", str(real)) in seen or not os.access(real, os.X_OK) or path.name in commands:
                 continue
-            package = next((p for p in list(real.parents)[:6] if (p / "package.json").is_file()), None)
+            package, project = next((p for p in list(real.parents)[:6] if p not in (home, *home.parents) and (p / "package.json").is_file()), None), _project(real)
             about = _json(package / "package.json") if package else None
             if about:
                 # Keywords are for being found in a shop, so they are not proof. One package can bring several commands.
-                ai = _says(about.get("name"), about.get("description")) or _uses(about.get("dependencies"), libraries)
-                if package in packages:
+                ai = _says(about.get("name"), about.get("description")) or _uses(about.get("dependencies"), libraries - TOOL_ONLY)
+                own = about.get("bin")
+                if package in packages or isinstance(own, dict) and path.name != next(iter(own), path.name):
                     continue
+            elif project:
+                ai = _says(*project)
             else:
                 ai = bool(MAKERS.match(".".join(real.parts[-3:-1]))) or _says(path.name)
             if ai:
                 commands.add(path.name)
                 packages.add(package)
-                rep.add("ai_cli", path.name, str(path))
+                rep.add("ai_cli", path.name, f"{path} (package {about['name']})" if about and about.get("name") else str(path))
+    # Docker keeps its own commands in one folder. Their names say what they are for.
+    for path in _inside(home / ".docker/cli-plugins"):
+        if path.exists() and re.search(r"\b(?:ai|agent|model|mcp)\b", path.name.replace("-", " ")):
+            rep.add("mcp_server" if path.name.endswith("-mcp") else "ai_cli", path.name, str(path))
     places = [p for root in ("/opt/homebrew/lib", "/usr/local/lib") for p in Path(root).glob("python3*/site-packages")]
+    places += Path("/Library/Frameworks/Python.framework/Versions").glob("3*/lib/python3*/site-packages")
     for place in places + [*(home / "Library/Python").glob("3*/lib/python/site-packages")]:
         for info in sorted(place.glob("*.dist-info")):
             try:
@@ -207,8 +254,18 @@ def _programs(home, rep, libraries):
                 continue
             fields = {k.lower(): v for k, _, v in (line.partition(": ") for line in about.splitlines())}
             name = fields.get("name", "")
-            if name.lower() in libraries or _says(fields.get("summary")):
+            if name.lower() != "xova-scan" and (name.lower().replace("_", "-") in libraries or _says(fields.get("summary"))):
                 rep.add("ai_library", name, str(info))
+    known = {f["name"] for f in rep.found}
+    for root in ("/opt/homebrew/opt", "/usr/local/opt"):
+        for recipe in sorted(Path(root).glob("*/.brew/*.rb")):
+            try:
+                about = re.search(r'^\s*desc "([^"]*)"', recipe.read_text(encoding="utf-8")[:LIMIT], re.M)
+            except (OSError, UnicodeError):
+                continue
+            if recipe.stem not in known and (recipe.stem in libraries or about and _says(about[1])):
+                known.add(recipe.stem)
+                rep.add("ai_library", recipe.stem, str(recipe.parent.parent))
     for root in ("/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules"):
         for folder in _inside(Path(root)):
             for package in _inside(folder) if folder.name.startswith("@") else [folder]:
@@ -223,19 +280,21 @@ def _apps(home, apps_dir, rep):
     for folder in (apps_dir, home / "Applications", Path("/System/Applications")):
         for app in _inside(folder):
             about = _plist(app / "Contents/Info.plist") if app.suffix == ".app" and app.stem.casefold() not in known else None
-            if about and not about.get("LSBackgroundOnly") and not about.get("LSUIElement") and (MAKERS.match(str(about.get("CFBundleIdentifier", ""))) or _says(app.stem, about.get("CFBundleDisplayName"), about.get("CFBundleGetInfoString"))
+            if about and not about.get("LSBackgroundOnly") and (folder == Path("/System/Applications") or not about.get("LSUIElement")) and (MAKERS.match(str(about.get("CFBundleIdentifier", ""))) or _says(app.stem, about.get("CFBundleDisplayName"), about.get("CFBundleGetInfoString"))
                           or SERVICES.search(json.dumps(about.get("NSAppTransportSecurity", {}), default=str))):
                 known.add(app.stem.casefold())
                 rep.add("ai_app", app.stem, str(app))
 
 
-def look(home, apps_dir, rep, libraries, commands, mcp):
+def look(home, apps_dir, rep, libraries, commands):
     libraries = {str(name).lower() for name in libraries}
     _agents(home, rep)
-    _plugins(home, rep, mcp)
+    _plugins(home, rep)
+    _connectors(home, rep)
     _editor_extensions(home, rep, libraries)
     _browser_extensions(home, rep)
     _programs(home, rep, libraries)
     _jobs(home, rep, {*commands, *(f["name"] for f in rep.found if f["kind"] == "ai_cli")})
     _models(home, rep)
     _apps(home, apps_dir, rep)
+    _helpers(home, rep)
