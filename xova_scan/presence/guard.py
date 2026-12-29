@@ -108,4 +108,6 @@ def run(directory, pilot, server, command, source=None, target=None):
             real.kill()
             code = real.wait()
         reader.join(timeout=2)
+        if not reader.is_alive():
+            real.stdout.close()
     return code
