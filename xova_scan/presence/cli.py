@@ -4,6 +4,7 @@ import argparse
 import json
 import platform
 import random
+import re
 import signal
 import sys
 import threading
@@ -54,6 +55,14 @@ def parser():
     commands.add_parser("trial", help="Test one real read and one blocked delete on a disposable file")
     hook = commands.add_parser("hook", help="Answer an AI coding tool before it acts. The tool runs this itself.")
     hook.add_argument("--tool", choices=("claude-code", "codex", "cursor"), default="claude-code")
+    guard = commands.add_parser("guard", help="Start a tool server and check each of its actions first. Put this in front of the server's own command.")
+    guard.add_argument("--name", required=True, help="The name of the server in the AI app's settings")
+    guard.add_argument("program", nargs=argparse.REMAINDER, help="-- and then the server's own command")
+    contain = commands.add_parser("contain", help="On a Mac, run any AI program so that it can only change the approved work folder")
+    contain.add_argument("--name", required=True, help="What to call this program in the record")
+    contain.add_argument("--keep", action="append", default=[], help="Another folder that the program may change, such as its own settings")
+    contain.add_argument("--offline", action="store_true", help="Also stop every connection that leaves this computer")
+    contain.add_argument("program", nargs=argparse.REMAINDER, help="-- and then the program's own command")
     connect = commands.add_parser("connect", help="Connect your AI coding tools in this work folder to the approved rules")
     connect.add_argument("tools", nargs="*", help="claude-code, codex or cursor. Leave empty for every tool XOVA finds")
     connect.add_argument("--yes", action="store_true", help="Agree to the listed changes without a question")
@@ -249,6 +258,18 @@ def _execute(args, argv, updated):
     if command == "hook":
         from .hook import run
         return run(directory, pilot, sys.stdin.buffer, args.tool)
+    if command == "guard":
+        from .guard import run
+        from .wire import require
+        program = args.program[1:] if args.program[:1] == ["--"] else args.program
+        require(program and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", args.name), "Give the server's name and its command")
+        return run(directory, pilot, args.name, program)
+    if command == "contain":
+        from .contain import run
+        from .wire import require
+        program = args.program[1:] if args.program[:1] == ["--"] else args.program
+        require(program and re.fullmatch(r"[A-Za-z0-9_. -]{1,64}", args.name), "Give a name and the program's command")
+        return run(directory, pilot, args.name, program, args.keep, args.offline)
     if command in ("tray", "window"):
         from . import desktop
         return desktop.run(directory, pilot, tray=command == "tray")

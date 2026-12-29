@@ -164,7 +164,7 @@ def evaluate(vault, raw, tool="claude-code"):
             return finish.ran(client, tool, data) if name == "PostToolUse" else finish.stop(client, tool, point, data)
         require(cwd.is_absolute() and cwd.resolve(strict=True).is_relative_to(scope.directory),
                 "Open the approved work folder first")
-        if name in ["mcp__xova__" + own for own in OWN]:
+        if tool != "mcp-guard" and name in ["mcp__xova__" + own for own in OWN]:
             return answer(tool, "allow")  # These calls use their own named execution point.
         action, file, kinds, zone = _work(tool, name, values, cwd, scope)
         point = next(point for point, owner in HOOKS.items() if owner == tool)
@@ -179,9 +179,9 @@ def evaluate(vault, raw, tool="claude-code"):
             exact = [exact, _commits(cwd, exact)]
         exact = [exact, str(cwd.resolve())]  # The same words in another folder are a different request.
         result = Gateway(client, tool=tool, point=point, session=session).dispatch(
-            action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool != "codex",
+            action, file, extra=[name, exact], kinds=kinds, zone=zone, can_ask=can_ask and tool not in ("codex", "mcp-guard"),
             shown=values["command"][:500] if action == "execute" and type(values.get("command")) is str else name)
-        if tool != "cursor" and result.get("status") in ("handed_off", "ask"):
+        if tool not in ("cursor", "mcp-guard") and result.get("status") in ("handed_off", "ask"):
             from .finish import begin
             begin(client, session, kinds, data.get("tool_use_id"))
     if result.get("status") == "handed_off":

@@ -38,6 +38,9 @@ AI_LIBRARIES = {
     "@huggingface/inference", "sentence-transformers", "dspy", "dspy-ai", "instructor", "pydantic-ai",
     "mcp", "@modelcontextprotocol/sdk", "fastmcp", "@aws-sdk/client-bedrock-runtime",
     "@azure/openai", "openai-agents", "@openai/agents", "smolagents", "haystack-ai",
+    # What runs, trains or stores models, and not only what calls them.
+    "torch", "tensorflow", "keras", "jax", "mlx", "mlx-lm", "onnxruntime", "vllm", "llama-cpp-python", "ctransformers", "diffusers", "accelerate",
+    "peft", "tokenizers", "tiktoken", "safetensors", "chromadb", "faiss-cpu", "qdrant-client", "pinecone", "weaviate-client",
 }
 
 ENV_LINE = re.compile(r"^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=")
@@ -696,7 +699,7 @@ def validate_rules(rules):
     return rules
 
 
-def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None, mac_discovery=False, open_tabs=False):
+def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_activity=True, days=30, system=None, mac_discovery=False, open_tabs=False, evidence=False):
     home = Path(home)
     rules = validate_rules(rules)
     roots = [Path(r) for r in (roots or [home])]
@@ -713,6 +716,9 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
     _scan_clis(rep)
     _scan_cloud(home, rep)
     _scan_projects(roots, rep, {p for _, p in sources}, home)
+    if system == "Darwin" and evidence:
+        from .evidence import look
+        look(home, Path(apps_dir), rep, AI_LIBRARIES, AI_CLIS)
     _posture(home, rep)
     act = None
     if with_activity:
@@ -729,7 +735,8 @@ def scan(home, apps_dir=Path("/Applications"), roots=None, rules=None, with_acti
                                    "printed in AI chats, and the agent kept a copy in its local logs. Check them, rotate any real "
                                    "key, and clear old logs."})
     # Deterministic output: one canonical order, independent of how the file system lists things.
-    kinds = ["mcp_server", "ai_app", "ai_cli", "ai_library", "api_key", "cloud_account"]
+    kinds = ["mcp_server", "ai_app", "ai_cli", "ai_library", "api_key", "cloud_account", "custom_agent", "plugin",
+             "editor_extension", "browser_extension", "scheduled_job", "local_model"]
     rep.found.sort(key=lambda f: (kinds.index(f["kind"]) if f["kind"] in kinds else 99, f["name"], f["where"]))
     findings.sort(key=lambda f: (f["rule"], f["subject"], f.get("where", "")))
     rep.unreadable = sorted({_safe_path(u) for u in rep.unreadable})

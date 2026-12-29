@@ -13,7 +13,8 @@ from .wire import Refusal, canonical, digest, require
 
 POINT = "xova-file-tools"
 HOOK = "claude-code-hook"
-HOOKS = {HOOK: "claude-code", "codex-hook": "codex", "cursor-hook": "cursor"}
+HOOKS = {HOOK: "claude-code", "codex-hook": "codex", "cursor-hook": "cursor", "mcp-guard": "mcp-guard",
+         "os-sandbox": "os-sandbox"}
 MESSAGES = {
     "missing": "Check that the file and its parent folder exist in the approved work folder.",
     "outside": "Only the approved work folder is in scope.",
