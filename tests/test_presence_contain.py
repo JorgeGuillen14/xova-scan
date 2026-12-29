@@ -77,6 +77,75 @@ def test_a_named_folder_cannot_be_too_wide(tmp_path, folder):
 
 
 @mac
+def test_a_wide_named_folder_does_not_open_the_keys_in_it(tmp_path):
+    key, own = tmp_path / "home/.config/gh/hosts.yml", tmp_path / "home/.config/app"
+    own.mkdir(parents=True)
+    key.parent.mkdir()
+    key.write_text("synthetic")
+    keep = {"keep": [(tmp_path / "home/.config").resolve()]}
+    assert inside(tmp_path, "/bin/sh", "-c", f"echo x > '{own}/state' && cat '{own}/state'", **keep).stdout == "x\n"
+    assert "synthetic" not in inside(tmp_path, "/bin/cat", str(key), **keep).stdout
+    hermes = tmp_path / "home/.hermes"
+    hermes.mkdir()
+    (hermes / ".env").write_text("synthetic")
+    assert inside(tmp_path, "/bin/cat", str(hermes / ".env"), keep=[hermes.resolve()]).stdout == "synthetic"
+
+
+@mac
+def test_keys_behind_a_link_stay_unread(tmp_path):
+    real = tmp_path / "dotfiles/aws"
+    real.mkdir(parents=True)
+    (real / "credentials").write_text("synthetic")
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/.aws").symlink_to(real)
+    for path in (tmp_path / "home/.aws/credentials", real / "credentials"):
+        assert "synthetic" not in inside(tmp_path, "/bin/cat", str(path)).stdout
+
+
+@pytest.mark.parametrize("log", [lambda *a: subprocess.CompletedProcess([], 1, "", ""), lambda *a: (_ for _ in ()).throw(subprocess.TimeoutExpired("log", 60))])
+def test_an_unreadable_system_log_is_never_shown_as_nothing_stopped(monkeypatch, log):
+    monkeypatch.setattr(contain, "_log", log)
+    with pytest.raises(Refusal, match="could not read what macOS stopped"):
+        contain.stopped("xova-test", 0)
+
+
+@mac
+def test_ctrl_c_ends_the_program_and_still_records(tmp_path, monkeypatch):
+    """Ctrl-C reaches XOVA and the program together, as in a terminal."""
+    import os
+    import signal
+    import threading
+    from types import SimpleNamespace
+
+    class Vault:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def exclusive(self): return self
+    client = SimpleNamespace(poll=lambda: None, cached=lambda: {"policy": {"mode": "govern"}}, scope=SimpleNamespace(directory=tmp_path))
+    kept = []
+    monkeypatch.setattr(contain, "Vault", Vault)
+    monkeypatch.setattr(contain, "Client", lambda vault: client)
+    monkeypatch.setattr(contain, "stopped", lambda *a: [("file-write-create", "/somewhere")])
+    monkeypatch.setattr(contain, "Gateway", lambda *a, **k: SimpleNamespace(dispatch=lambda *a, **k: kept.append(k["extra"]) or {"status": "blocked"}))
+    before = signal.getsignal(signal.SIGINT)
+    (tmp_path / "vault").mkdir()
+
+    def press():
+        for _ in range(100):
+            if (tmp_path / "ready").exists():
+                break
+            threading.Event().wait(.05)
+        os.kill(os.getpid(), signal.SIGINT)
+        (tmp_path / "go").touch()
+    threading.Thread(target=press).start()
+    script = "touch ready; n=0; while [ ! -e go ] && [ $n -lt 100 ]; do sleep .05; n=$((n+1)); done; kill -INT $$"
+    monkeypatch.chdir(tmp_path)
+    assert contain.run(tmp_path / "vault", True, "app", ["/bin/sh", "-c", script]) != 0, "The program itself still ends on Ctrl-C"
+    assert kept == [["app", "file-write-create", "/somewhere"]] and signal.getsignal(signal.SIGINT) is before
+
+
+@mac
 def test_the_docker_door_is_closed(tmp_path):
     import os
     import socket

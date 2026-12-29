@@ -164,14 +164,16 @@ def _jobs(home, rep, commands):
         inner = []
         for word in words:
             try:
-                inner += shlex.split(word)
+                inner += [word, *shlex.split(word)]  # The whole word too: a folder name can hold spaces.
             except ValueError:
                 pass
         for word in dict.fromkeys(inner):
             script = Path(os.path.expanduser(word))
-            if found or not script.is_absolute() or script.suffix not in (".sh", ".py", ".js", ".mjs", ".ts", ".zsh", "") or not script.is_file():
+            if found or not script.is_absolute() or script.suffix not in (".sh", ".py", ".js", ".mjs", ".ts", ".zsh", ""):
                 continue
             try:
+                if not script.is_file():
+                    continue
                 body = script.read_text(encoding="utf-8") if script.stat().st_size <= LIMIT else ""
             except (OSError, UnicodeError):
                 continue
@@ -203,7 +205,9 @@ def _project(path):
         return None
     if not text.startswith(b"#!"):
         return None
-    for found in re.findall(r"/[^\s\"'$]+", text.decode("utf-8", "replace")):
+    text = text.decode("utf-8", "replace")
+    # A path in quotes can hold spaces.
+    for found in [a or b for a, b in re.findall(r"\"(/[^\"\n$]+)\"|'(/[^'\n]+)'", text)] + re.findall(r"/[^\s\"'$]+", text):
         for folder in list(Path(found).parents)[:4]:
             try:
                 about = (folder / "pyproject.toml").read_text(encoding="utf-8")[:LIMIT] if (folder / "pyproject.toml").is_file() else ""

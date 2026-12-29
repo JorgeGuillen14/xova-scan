@@ -72,3 +72,20 @@ def test_a_message_without_a_clear_method_never_passes(monkeypatch, message):
 def test_the_app_can_answer_the_program_and_send_notes(monkeypatch):
     messages = [{"jsonrpc": "2.0", "id": 3, "result": {}}, {"jsonrpc": "2.0", "method": "notifications/initialized"}]
     assert through(monkeypatch, *[json.dumps(m).encode() + b"\n" for m in messages], reason="Blocked") == messages
+
+
+def test_a_name_in_other_letters_never_slips_through():
+    """Some programs read "Method" as "method". XOVA sends on only the words that it checked."""
+    def never(params):
+        raise AssertionError("ping needs no check")
+    onward, answer = guard.forward(b'{"id":1,"method":"ping","Method":"tools/call","params":{"name":"delete"}}', never)
+    assert json.loads(onward) == {"id": 1, "method": "ping", "params": {"name": "delete"}} and answer is None
+    onward, _ = guard.forward(b'{"id":1,"result":{},"METHOD":"tools/call"}', never)
+    assert "METHOD" not in json.loads(onward)
+    onward, answer = guard.forward(b'{"id":1,"method":"tools/call","params":{"name":"read","Name":"delete"}}', lambda params: None)
+    assert onward is None and answer["result"]["isError"]
+
+
+def test_a_refusal_without_words_is_still_a_refusal():
+    onward, answer = guard.forward(b'{"id":1,"method":"tools/call","params":{"name":"delete"}}', lambda params: "")
+    assert onward is None and answer["result"]["isError"]

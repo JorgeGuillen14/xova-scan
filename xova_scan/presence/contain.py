@@ -8,6 +8,7 @@ records each attempt that macOS stopped. Inside the work folder this does not ju
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ SECRETS = (".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".config/op
            ".git-credentials", ".config/git/credentials", ".cargo/credentials.toml", ".terraform.d", ".config/anthropic", ".claude", ".claude.json",
            ".codex", ".cursor", ".gemini", ".hermes/.env", "Library/Keychains", "Library/Cookies", "Library/Application Support/Claude",
            "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox")
+OWN_KEY = {".hermes/.env": ".hermes"}  # This program's own key. Naming its folder opens it.
 POINT = "os-sandbox"
 MOST = 20
 
@@ -37,11 +39,17 @@ def _quoted(path):
 def profile(folders, home, label, offline=False, *, keep=(), private=()):
     """Later rules win, so the exceptions follow the general refusal."""
     noted = f'(with message "{label}")'
+    # Some people keep the real file elsewhere and link to it. macOS looks at the real place.
+    secrets = {s: list(dict.fromkeys([home / s, (home / s).resolve()])) for s in SECRETS}
+    # Naming one program's folder opens it. Naming a folder that holds several, such as .config, does not open the keys in it.
+    closed = [p for s, places in secrets.items() for p in places if any(p != k and p.is_relative_to(k) for k in keep)
+              and not (s in OWN_KEY and home / OWN_KEY[s] in keep)]
     return "\n".join([
         "(version 1)", "(allow default)", f"(deny file-write* {noted})",
         "(allow file-write* " + " ".join(f"(subpath {_quoted(f)})" for f in folders) + ' (regex #"^/dev/"))',
-        f"(deny file-read* file-write* {noted} " + " ".join(f"(subpath {_quoted(home / s)})" for s in SECRETS) + ")",
+        f"(deny file-read* file-write* {noted} " + " ".join(f"(subpath {_quoted(p)})" for places in secrets.values() for p in places) + ")",
         *(f"(allow file-read* file-write* (subpath {_quoted(k)}))" for k in keep),
+        *(f"(deny file-read* file-write* {noted} (subpath {_quoted(p)}))" for p in closed),
         *(f"(deny file-read* file-write* {noted} (subpath {_quoted(p)}))" for p in private),
         # Another program could otherwise do the work without these limits.
         f"(deny appleevent-send {noted})", f"(deny lsopen {noted})",
@@ -49,10 +57,20 @@ def profile(folders, home, label, offline=False, *, keep=(), private=()):
         f'(deny network-outbound {noted} (remote unix-socket (path-regex #"[Dd]ocker.*[.]sock$")))'])
 
 
+def _log(label, since):
+    return subprocess.run(["/usr/bin/log", "show", "--style", "ndjson", "--start", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)),
+                           "--predicate", f'eventMessage CONTAINS "{label}"'], capture_output=True, text=True, timeout=60)
+
+
 def stopped(label, since):
     """What macOS refused, from its own log. Only the kind of attempt and the place."""
-    done = subprocess.run(["/usr/bin/log", "show", "--style", "ndjson", "--start", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)),
-                           "--predicate", f'eventMessage CONTAINS "{label}"'], capture_output=True, text=True, timeout=60)
+    missed = Refusal(503, "The limits were on, but XOVA could not read what macOS stopped, so nothing was recorded")
+    try:
+        done = _log(label, since)
+    except (OSError, subprocess.TimeoutExpired):
+        raise missed from None
+    if done.returncode:
+        raise missed
     found = []
     for line in done.stdout.splitlines():
         try:
@@ -66,7 +84,7 @@ def stopped(label, since):
 
 
 def narrow(keep, home, private):
-    """A folder that a person named. Never one that holds the whole home, the keys or XOVA's own records."""
+    """A folder that a person named. Never one that holds the whole home or XOVA's own records. Keys inside it stay closed (profile)."""
     found = []
     for folder in keep:
         folder = Path(folder).resolve(strict=True)
@@ -89,7 +107,12 @@ def run(directory, pilot, name, program, keep=(), offline=False):
     # A new, private folder for temporary files. The usual one is a setting that the caller could point anywhere.
     with tempfile.TemporaryDirectory(prefix="xova-") as scratch:
         limits = profile([work, Path(scratch).resolve()], home, label, offline, keep=keep, private=[private])
-        done = subprocess.run(["/usr/bin/sandbox-exec", "-p", limits, *program], env={**os.environ, "TMPDIR": scratch})
+        # Ctrl-C belongs to the program. XOVA stays to record what was stopped. The program does not inherit this.
+        before = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            done = subprocess.run(["/usr/bin/sandbox-exec", "-p", limits, *program], env={**os.environ, "TMPDIR": scratch})
+        finally:
+            signal.signal(signal.SIGINT, before)
     time.sleep(1)  # The system log follows a moment later.
     attempts = stopped(label, since)
     if attempts:

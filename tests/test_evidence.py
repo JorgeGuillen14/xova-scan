@@ -73,6 +73,9 @@ def test_a_scheduled_job_counts_only_when_it_starts_ai(mac):
     for name, script in (("one", calls), ("two", plain)):
         put(f"Library/LaunchAgents/{name}.plist", {"Label": name, "ProgramArguments": ["/bin/sh", str(script)]})
     assert found(home, evidence._jobs, set(AI_CLIS)) == [("scheduled_job", "one")]
+    script = put("my jobs/c.sh", "#!/bin/sh\nclaude -p hello\n")
+    put("Library/LaunchAgents/three.plist", {"Label": "three", "ProgramArguments": ["/bin/sh", str(script)]})
+    assert ("scheduled_job", "three") in found(home, evidence._jobs, set(AI_CLIS)), "A folder name can hold spaces"
 
 
 def test_a_short_script_leads_to_the_program_that_describes_itself(mac):
@@ -81,6 +84,9 @@ def test_a_short_script_leads_to_the_program_that_describes_itself(mac):
     command = put("bin/scribe", f"#!/bin/sh\nexec '{home}/tool/venv/bin/scribe'\n")
     command.chmod(0o755)
     assert ("ai_cli", "scribe") in found(home, evidence._programs, set())
+    put("other tool/pyproject.toml", '[project]\nname = "writer"\ndescription = "An AI agent"\n')
+    put("bin/writer", f"#!/bin/sh\nexec '{home}/other tool/venv/bin/writer'\n").chmod(0o755)
+    assert ("ai_cli", "writer") in found(home, evidence._programs, set()), "A folder name can hold spaces"
 
 
 def test_nothing_secret_enters_the_record(mac):

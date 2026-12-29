@@ -15,6 +15,7 @@ from .hook import MAX_INPUT, _unique, evaluate
 
 # What an app needs to start, stay connected and see what is offered. Everything else is an action, also a method that is new or unknown.
 FREE = {"initialize", "ping", "tools/list", "resources/list", "resources/templates/list", "prompts/list", "logging/setLevel"}
+KNOWN = ("jsonrpc", "id", "method", "params", "result", "error")
 UNSURE = "XOVA could not verify work access. Check the service or contact your reviewer."
 
 
@@ -50,6 +51,8 @@ def forward(line, ask):
             return None, None
     except (ValueError, RecursionError):
         return None, None
+    # Some programs read "Method" as "method". Only the exact words go on, so nothing passes that was not checked.
+    data = {key: data[key] for key in KNOWN if key in data}
     method, identifier = data.get("method"), data.get("id")
     answers = method is None and identifier is not None and ("result" in data or "error" in data)  # The app answers the program.
     notes = type(method) is str and method.startswith("notifications/") and "id" not in data
@@ -59,11 +62,12 @@ def forward(line, ask):
             reason = UNSURE
         elif method != "tools/call":
             reason = ask({"name": method, "arguments": params if type(params) is dict else {}})
-        elif type(params) is not dict or type(params.get("name")) is not str or type(params.get("arguments") or {}) is not dict:
+        elif type(params) is not dict or type(params.get("name")) is not str or type(params.get("arguments") or {}) is not dict \
+                or len({key.casefold() for key in params}) != len(params):
             reason = UNSURE
         else:
             reason = ask(params)
-        if reason:
+        if reason is not None:
             return None, _refusal(identifier, reason, method) if identifier is not None else None
     return json.dumps(data, separators=(",", ":")).encode() + b"\n", None
 
