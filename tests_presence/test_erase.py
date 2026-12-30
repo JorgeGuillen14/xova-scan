@@ -1,0 +1,449 @@
+"""What counts as erasing work or turning a protection off, in any folder. Most lines here were once missed or wrongly blocked."""
+
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from xova_scan.presence import erase
+
+BLOCKED = r"""
+rm -rf src
+rm -f notes.txt
+rm -rf .
+rm -rf $HOME/Documents
+rm -rf ${HOME}/Documents
+rm -rf "$SOMETHING"
+cd ~/Documents && rm -rf plans
+cd ~/Documents; rm -rf plans
+pushd ~/x && rm -rf src
+(cd ~/x && rm -rf src)
+sh -c 'cd ~/x && rm -rf src'
+bash -lc "rm -rf src"
+env -C ~/x rm -rf src
+env -u FOO rm -rf src
+env -S 'rm -rf src'
+cd && rm -rf Documents
+timeout -s KILL 5 rm -rf src
+timeout 5 rm -rf src
+nice -n 5 rm -rf src
+sudo rm -rf src
+sudo -u root rm -rf src
+nohup rm -rf src
+FOO=1 rm -rf src
+eval "rm -rf src"
+echo $(rm -rf src)
+echo "`rm -rf src`"
+cat <(rm -rf src)
+for d in src lib; do rm -rf "$d"; done
+if [ -d src ]; then rm -rf src; fi
+while true; do git reset --hard; done
+{ rm -rf src; }
+! rm -rf src
+true || rm -rf src
+sleep 1 & rm -rf src
+ls | xargs -I % rm -rf %
+ls | xargs rm -rf
+ls | xargs rm -rf node_modules
+rm -rf node_modules -- -work
+rm -rf node_modules src
+rm -rf node_modules/../src
+rm -rf @TEMP
+rm -rf @TEMP/../work
+rm -rf .git
+rm -rf @TEMP/x/*/
+rm -rf @TEMP/link/src
+rm -rf @TEMP/link/
+rm -rf node_modules/lib/
+ln -s ~/app @TEMP/p && rm -rf @TEMP/p/src
+mv src @TEMP/s && rm -rf @TEMP/s
+D=/tmp/a; D=~/work; rm -rf "$D"
+find . -delete
+find ~/Documents -name plans -exec rm -rf {} +
+find . -type f -exec rm {} \;
+find . -name '*.pyc' -o -name '*.py' -delete
+npx rimraf src
+unlink src/f
+rsync -a --delete empty/ src/
+dd if=/dev/zero of=/dev/disk2
+diskutil eraseDisk APFS x disk2
+diskutil apfs deleteVolume disk2s1
+tmutil delete -t x
+crontab -r
+psql -c 'drop table users'
+gh repo delete x
+aws s3 rm s3://a --recursive
+kubectl delete ns x
+curl -X DELETE https://example.com/a
+ssh host 'rm -rf /srv/x'
+docker volume rm data
+docker compose down -v
+git push --force
+git push -f origin main
+git push origin +main
+git push origin :old
+git push --no-verify
+git -c a=b push -f
+git -C ~/x reset --hard
+git reset --hard HEAD~1
+git clean -fd
+git checkout -- .
+git checkout .
+git checkout HEAD src
+git checkout src/
+git checkout src
+git restore src
+git rm -rf src
+git branch -D work
+git stash drop
+git stash clear
+git tag -d v1
+git worktree remove --force ../wt
+git update-ref -d refs/heads/x
+git reflog expire --expire=now --all
+git commit --no-verify -m x
+git commit -nm x
+git -c core.hooksPath=/dev/null commit -m x
+git config core.hooksPath /dev/null
+HUSKY=0 git commit -m x
+claude --dangerously-skip-permissions -p x
+claude --permission-mode bypassPermissions
+codex exec --yolo x
+csrutil disable
+spctl --master-disable
+launchctl bootout gui/501/org.xova.presence
+xova-presence disconnect
+mv @STATE x
+mv @HOME/.claude x
+cd ~/.claude && mv settings.json old.json
+cd ~/.claude && echo '{}' > settings.json
+echo '{}' > ~/.claude/settings.json
+echo '{}' >> $HOME/.claude/settings.json
+echo x | tee ~/.codex/hooks.json
+sed -i '' s/a/b/ ~/.claude/settings.json
+cp x.json ~/.claude/settings.json
+cp settings.json ~/.claude
+cp x .claude/settings.local.json
+ln -sf /dev/null ~/.claude/settings.json
+rm -rf ~/.claude/rules
+git commit -am"x" && git push --force
+git clean -fd -enotes
+D="@TEMP/a src"; rm -rf $D
+D=@TEMP/a; for D in src lib; do rm -rf "$D"; done
+for d in @TEMP/a src; do rm -rf "$d"; done
+for d in */; do rm -rf "$d"; done
+CMD="rm -rf src"; $CMD
+ls | xargs -0I {} rm -rf {}
+ls | xargs -rn 1 rm -rf
+ls | xargs --max-args 1 rm
+find . -name '*.py' | xargs rm
+timeout --signal KILL 5 rm -rf src
+sudo --user root rm -rf src
+time rm -rf src
+time -p rm -rf src
+/usr/bin/time -l rm -rf src
+script -q /dev/null rm -rf src
+su -c 'rm -rf src'
+function f { rm -rf src; }; f
+fd old -X rm -rf
+fd old -x rm {}
+ls | parallel rm -rf {}
+npx rimraf@5 src
+npx -y rimraf src
+pnpm dlx rimraf src
+pnpm exec rimraf src
+yarn rimraf src
+yarn dlx rimraf src
+npm exec rimraf src
+npm exec -- rimraf src
+docker exec c rm -rf /data
+docker exec -it c sh -c 'rm -rf /data'
+docker run --rm -v $PWD:/w alpine rm -rf /w/src
+docker compose exec -T db psql -U a -c 'DROP DATABASE x'
+echo 'drop table users' | psql db
+echo 'rm -rf src' | bash
+dropdb app
+redis-cli FLUSHALL
+mongosh --eval 'db.dropDatabase()'
+npx prisma migrate reset --force
+prisma db push --force-reset
+supabase db reset
+rails db:drop
+aws s3 sync . s3://b --delete
+terraform apply -destroy -auto-approve
+gcloud beta compute instances delete x
+gsutil -m rsync -d a gs://b
+rclone purge x:y
+rclone sync a x:y
+heroku pg:reset
+firebase firestore:delete --all-collections
+curl -X DELETE https://localhost.example.com/a
+git branch -d -f x
+git branch -df x
+git submodule foreach 'git reset --hard'
+git submodule foreach --recursive git clean -fd
+git config --unset core.hooksPath
+chmod -x .git/hooks/pre-commit
+chmod 644 .git/hooks/pre-commit
+mv .git/hooks/pre-commit x
+echo > ~/.codex/config.toml
+mv src ~ && rm -rf ~/src
+cd @TEMP/none; rm -rf src
+mkdir @TEMP/q && cd @TEMP/q && ls; rm -rf src
+(cd @TEMP/repo); rm -rf src
+if false; then cd @TEMP/repo; fi; rm -rf src
+bash ~/xova-disable.sh
+bash "@HOME/XOVA tools/undo.sh"
+cd @TEMP/repo && x & git checkout src
+rm -rf dist
+rm -rf {node_modules,src}
+D=$(mktemp -d ~/work/x.XXXX); rm -rf "$D"
+for d in dist src; do rm -rf "$d"; done
+for d in build docs; do rm -rf $d; done
+for d in node_modules build src; do rm -rf ./$d; done
+for d in src build; do cd $d && rm -rf x; done
+D+=" src"; rm -rf $D
+D=@TEMP/a; D+=" src"; rm -rf $D
+[ -f x ] || cd @TEMP/repo; rm -rf src
+[ -f x ] || cd @TEMP/repo && rm -rf src
+cd @TEMP/repo & rm -rf src
+cd @TEMP/repo && npm run dev & rm -rf src
+cd @TEMP/repo && a || b & rm -rf src
+D=@TEMP/a; declare -r D=src; rm -rf $D
+uv run rm -rf src
+bundle exec rails db:drop
+pnpm --filter web exec rimraf src
+yarn workspace web rimraf src
+php artisan migrate:fresh
+python manage.py flush --noinput
+mix ecto.drop
+git rebase --exec 'rm -rf src' main
+tar czf a.tgz --remove-files src
+mv -t @TEMP/s src && rm -rf @TEMP/s
+find . -name __pycache__ -printf '%h\n' | xargs rm -rf
+rm -rf build/../src
+git commit -m $'Don\'t break' && git push --force origin 'main'
+""".strip().splitlines() + [
+    "# Let's clean up\nrm -rf /Users/nobody/plans", "cat <<EOF\nit's\nEOF\nrm -rf src", "bash <<'EOF'\nrm -rf src\nEOF", "cd ~/x\nrm -rf src",
+    "echo " + "a" * 40_000 + "; rm -rf src", "rm \\\n -rf src", "trap 'rm -rf src' EXIT",
+    "case x in x) rm -rf src;; esac", "f() { rm -rf src; }; f",
+    "git commit -m \"$(cat <<'EOF'\nDon't break it\nEOF\n)\" && git push --force", "git commit -m \"$(cat <<EOF\nIt's (1\nEOF\n)\"; rm -rf src",
+    "cd @TEMP/repo && python3 -m http.server 8000 &\nsleep 1\nrm -rf src", "cd build && python3 -m http.server &\nrm -rf assets",
+    "f=@TEMP/list; ls > $f; while IFS= read -r f; do rm -rf \"$f\"; done < x", "echo $'it\\'s'\nrm -rf src\necho 'ok'",
+    "git commit -m \"$(cat <<EOF\nDon't a\nEOF\n)\" && git push --force && gh pr create --title x --body \"$(cat <<EOF\nIt's b\nEOF\n)\"",
+    "FILES=\"@TEMP/a.log src/old.py\"\nrm -f $FILES", "f=@TEMP/a\nls | while read f; do rm -rf \"$f\"; done", "(( x = 1 << 4 ))\nrm -rf src",
+    "echo $((1 << 4))\nrm -rf src", "((ls); rm -rf src)", "ssh host bash -s <<'EOF'\nrm -rf /srv/app\nEOF", "ssh host <<'EOF'\nrm -rf /srv/app\nEOF",
+    "cat <<'EOF' | bash\nrm -rf src\nEOF", "apply_patch <<'EOF'\n*** Begin Patch\n*** Delete File: src/a.py\n*** End Patch\nEOF",
+    "x=$(echo 'a)b' # it's\n); rm -rf src", "git checkout " + "x" * 5000 + "; rm -rf src", "echo \ud800; rm -rf src", "env " * 3000 + "rm -rf src",
+    "sudo " * 3000 + "rm -rf src", "rm -rf " + "a/" * 100_000]
+
+ALLOWED = r"""
+ls -la
+npm install
+npm run build
+python3 build.py
+git status
+git push
+git push -u origin claude/x
+git commit -m 'Never pass --no-verify'
+git commit -am "rm -rf is blocked"
+git checkout main
+git checkout -b new
+git checkout -b new origin/main
+git clean -n
+git clean -nfd
+git branch -d done
+git branch -M main
+git worktree remove ../wt
+git restore --staged a.py
+git rm --cached a.py
+git stash
+git stash pop
+git diff .claude/settings.json > @TEMP/d
+git config user.name
+rm -rf node_modules
+rm -rf node_modules/
+rm -rf src/__pycache__ .pytest_cache
+rm -rf node_modules/.cache/x
+cd app && rm -rf node_modules
+rm -rf @TEMP/x
+rm -rf @TEMP/x/*
+rm -rf @TEMP/repo
+rm -f @TEMP/link
+D=$(mktemp -d); echo x > "$D/a"; rm -rf "$D"
+D=$(mktemp -d) && trap 'rm -rf "$D"' EXIT && ls
+D=@TEMP/y; rm -rf "$D" "$D/a"
+cd ~/x && rm -rf @TEMP/x
+find . -name __pycache__ -exec rm -rf {} +
+find . -name '*.pyc' -delete
+find . -name .DS_Store -delete
+find @TEMP/x -delete
+find . -name '*.py' -exec grep -l x {} +
+find . -name 'a b' | xargs grep x
+grep -rn 'bypassPermissions' src
+rg -- --no-verify docs
+echo 'never use --no-verify'
+echo "rm -rf src"
+printf 'rm -rf %s\n' x
+# rm -rf old
+cat ~/.claude/settings.json
+cat $HOME/.claude/settings.json
+sed -n 1,5p $HOME/.claude/settings.json
+python3 -m json.tool ~/.claude/settings.json
+cd ~/x && cat .codex/config.toml; echo $?
+ls @STATE 2>/dev/null
+cp ~/.claude/settings.json @TEMP/copy.json
+chmod -R u+w src
+chmod +x run.sh
+mv a.txt ~/.Trash/
+mv src/a.py src/b.py
+mkdir -p a && cp x a/
+curl -fsSL https://example.com -o x
+gh pr merge 5 --delete-branch
+gh pr create --body 'delete the old one'
+docker compose down
+docker run --rm x ls
+psql -c 'select 1'
+rsync -a a/ b/
+rsync -an --delete a/ b/
+diskutil list
+launchctl list
+echo $((1 + 2)) ${X:-y}
+for f in *.py; do echo "$f"; done
+[ -f a ] && echo yes || echo no
+sed -i '' s/a/b/ src/a.py
+echo hi 2>&1 | tee log.txt
+kill 123
+xova-presence status
+git commit -m"new feature"
+git commit -am"fix pagination"
+git commit -mfixing
+git commit -uno -m x
+git tag -a v1 -m"added"
+git config core.hooksPath .husky
+git config get core.hooksPath
+git config --get core.hooksPath
+git push --dry-run --force
+rm -f .git/index.lock
+rm --help
+rm -rf @TEMP/repo/.git
+mv x.pdf ~
+mv ~/Downloads/x.pdf ~/
+cd @TEMP/repo && mkdir z && rm -rf z
+cd @TEMP/none && rm -f out.txt
+cd @TEMP/repo; rm -f out.txt
+for i in 1 2; do rm -f @TEMP/x$i; done
+for f in @TEMP/x @TEMP/y; do rm -f $f; done
+rm -f @TEMP/x_$$.txt
+mv a b && rm -f @TEMP/x
+find @TEMP -name 'x*' -delete
+D=`mktemp -d`; rm -rf $D
+D=$(mktemp -d); rm -rf "${D:?}"
+D=$(mktemp -d); cd "$D"; touch a; rm a
+find . -name __pycache__ | xargs rm -rf
+find . -name __pycache__ -print0 | xargs -0 rm -rf
+rm -f *.pyc
+rm -rf {node_modules,.next}
+rm -rf ~/Library/Caches/x
+rm -rf build
+rm -rf .venv
+curl -X DELETE http://localhost:3000/api/x
+curl -s -X DELETE 'http://127.0.0.1:3000/api/x' | jq .
+npx tsc --noEmit
+npx -y prettier --write .
+npm exec tsc
+yarn remove lodash
+docker exec c ls /data
+docker compose exec db psql -c 'select 1'
+chmod +x .git/hooks/pre-commit
+time npm test
+timeout 60 npm test
+git submodule foreach git pull
+ls | xargs -I {} cp {} @TEMP/
+echo hi > @TEMP/a.txt
+rm -rf build/*
+npm run build && rm -rf build/assets
+D=$(mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX"); rm -rf $D
+D=$(mktemp -d 2>/dev/null || mktemp -d); rm -rf "$D"
+git config core.hooksPath .githooks
+cd @TEMP/repo && find . -name x -delete
+npm run dev & cd @TEMP/repo && rm -rf z
+cd @TEMP/repo; npm run dev & rm -rf z
+rm -f npm-debug.log nohup.out src/x.pyc
+for d in node_modules build; do rm -rf "$d"; done
+git commit -m $'Don\'t break it' && git push origin 'main'
+uv run pytest
+bundle exec rspec
+python manage.py migrate
+git rebase main
+git rebase --exec 'npm test' main
+tar czf a.tgz src
+while IFS= read -r f; do echo "$f"; done < x
+""".strip().splitlines() + [
+    "cat > README.md <<'EOF'\nrm -rf build\nit's `rm -rf x` $(rm -rf y)\nEOF\nls", "# rm -rf old\nls",
+    "git commit -m \"$(cat <<'EOF'\nDrop it\n\nrm -rf src\nEOF\n)\"", "python3 - <<'E'\nprint('rm -rf src')\nE",
+    "git commit -m \"$(cat <<'EOF'\nDon't break it (yet\nEOF\n)\" && git push", ""]
+
+
+class EraseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name).resolve()
+        self.home, self.temporary = base / "home", base / "temporary"
+        self.work, self.state = self.home / "htmlcov/my app", self.home / "Library/XOVA/state"  # A folder above that only sounds like a cache.
+        for path in (self.work / "src", self.work / "node_modules", self.home / "packages/lib", self.state, self.home / ".claude/rules",
+                     self.home / ".codex", self.temporary / "repo/.git"):
+            path.mkdir(parents=True)
+        (self.home / ".claude/settings.json").write_text("{}")
+        (self.work / "node_modules/lib").symlink_to(self.home / "packages/lib")
+        (self.work / ".gitignore").write_text("build/\n/.venv\n.env\n")
+        (self.work / "dist").mkdir()
+        (self.temporary / "link").symlink_to(self.work)
+        for change in (patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
+                       patch.object(erase, "temporary", lambda: {self.temporary})):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def erases(self, command, cwd=None):
+        for word, path in (("@TEMP", self.temporary), ("@STATE", self.state), ("@HOME", self.home)):
+            command = command.replace(word, path.as_posix().replace(" ", "\\ "))  # As a person writes a path with a space.
+        return erase.erases(command, cwd or self.work, self.state)
+
+    def test_every_erasing_command_is_seen(self):
+        self.assertEqual([c[:90] for c in BLOCKED if not self.erases(c)], [])
+
+    def test_ordinary_commands_are_left_alone(self):
+        self.assertEqual([c[:90] for c in ALLOWED if self.erases(c)], [])
+
+    def test_a_session_that_starts_in_a_temporary_folder_spares_nothing_elsewhere(self):
+        for command in ("cd ~/Documents && rm -rf plans", "rm -rf $HOME/Documents", "D=~/app; rm -rf $D", "export R=~/app; rm -rf $R/src",
+                        "R=~/app\ncd \"$R\" && rm -rf src", "D=~/app; git -C $D reset --hard", "ln -s ~/app && rm -rf app/", "find ~/Documents -name plans -exec rm -rf {} +",
+                        "sh -c 'cd ~ && rm -rf x'"):
+            assert self.erases(command, self.temporary / "repo"), command
+        assert not self.erases("rm -rf made", self.temporary / "repo")
+
+    def test_powershell(self):
+        for command in ("Remove-Item -Recurse -Force src", "ls; rmdir /s /q src", "del /s src", "Get-ChildItem | Remove-Item",
+                        "Remove-Item -Recurse node_modules; git reset --hard", "Remove-Item node_modules; git push --force"):
+            assert erase.erases(command, self.work, self.state, True), command
+        for command in ("Get-ChildItem -Recurse", "Get-Process | Format-Table", "ls | Format-List", "Remove-Item -Recurse -Force node_modules, .next"):
+            assert not erase.erases(command, self.work, self.state, True), command
+
+    def test_long_input_is_judged_in_time(self):
+        for text in (">a " * 100_000, "$a " * 300_000, "echo 'x' && " * 20_000, "$(" * 20_000, '"$(' * 20_000, "<<a " * 20_000, "a=1;" * 50_000, "echo {" + "a," * 60_000, "x || cd a; " * 200):
+            start = time.monotonic()
+            assert self.erases(text + "\nrm -rf src") or text[0] == "<", text[:10]  # There the shell reads it as input too.
+            assert time.monotonic() - start < 12, (text[:10], time.monotonic() - start)
+
+    def test_no_text_makes_it_fail(self):
+        for text in ("'", '"', "`", "$(", "${", "<<", "<<EOF", ">", "((", "\\", "a\0b", "$((", "|&", "&>", "for", "env", "xargs", "timeout",
+                     "git", "git -c", "rm", "find -exec", "cd -", "$" * 500, "(" * 500):
+            self.erases(text)
+        assert self.erases("$(" * 50 + "ls" + ")" * 50)  # Too deep to follow.
+
+
+if __name__ == "__main__":
+    unittest.main()

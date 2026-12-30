@@ -65,9 +65,11 @@ def parser():
     contain.add_argument("program", nargs=argparse.REMAINDER, help="-- and then the program's own command")
     connect = commands.add_parser("connect", help="Connect your AI coding tools in this work folder to the approved rules")
     connect.add_argument("tools", nargs="*", help="claude-code, codex or cursor. Leave empty for every tool XOVA finds")
+    connect.add_argument("--everywhere", action="store_true", help="On this whole computer, only block erasing work and turning a protection off")
     connect.add_argument("--yes", action="store_true", help="Agree to the listed changes without a question")
     disconnect = commands.add_parser("disconnect", help="Take XOVA's rules and checks out of your AI coding tools")
     disconnect.add_argument("tools", nargs="*", help="Leave empty for every connected tool")
+    disconnect.add_argument("--everywhere", action="store_true", help="Only take out the check for the whole computer")
     settings = commands.add_parser("integration-settings", help="Print local work tool settings for explicit review")
     settings.add_argument("--include-guard", action="store_true",
                           help="Include a blocking Claude Code hook. Requires a current Govern or Autopilot policy.")
@@ -207,14 +209,60 @@ def _tool(args, client, content):
     return _result(result, {"executed": 0, "blocked": 3, "pending": 4}.get(result.get("status"), 1))
 
 
+def _everywhere(args, client):
+    from . import connect, everywhere
+    from .wire import require
+    policy = client.cached()["policy"]
+    require(policy["mode"] != "observe" and "coding" in policy, "Publish rules for coding work before you use them on the whole computer")
+    tools = args.tools or connect.found(Path.home())
+    require(tools, "No supported AI coding tool was found. Name one, for example: xova-presence connect --everywhere codex")
+    if not args.yes:
+        print("In every folder on this computer, XOVA will block these tools from erasing work and from turning a protection off.\n"
+              "It reports that it blocked something and when, never the command, the folder or a file name. It does not look at or report anything else.\n"
+              "XOVA will add its part to these files:", file=sys.stderr)
+        for tool in tools:
+            print(f"  {connect.NAMES[tool]}: " + " and ".join("~/" + place[tool] for place in (everywhere.SETTINGS, everywhere.RULES) if tool in place),
+                  file=sys.stderr)
+        print("Your own words and settings stay. To take it out: xova-presence disconnect --everywhere", file=sys.stderr)
+        require(sys.stdin.isatty(), "Add --yes to agree without a question")
+        require(input("Protect this whole computer? (yes/no) ").strip().lower() in ("y", "yes"), "Nothing was changed")
+    before, home = client.vault.get("everywhere", []), str(Path.home().resolve())
+    require(client.vault.get("everywhere_home") in (None, home) or not before, "This was turned on for another home folder. Turn it off there first")
+    require(client.scope.directory.resolve() != Path(home), "Your work folder is your home folder, so its own check already covers every folder in it")
+    require(all(everywhere.works(client.vault, tool) for tool in tools), "The check did not start on this computer, so nothing was changed. Install XOVA's newest program first")
+    client.vault.put("everywhere_home", home)
+    client.vault.put("everywhere", sorted({*before, *tools}))
+    report = everywhere.refresh(client)
+    failed = [tool for tool in tools if report[tool]["checks"] == "blocked"]
+    if failed:  # Never list a tool as protected when it is not.
+        client.vault.put("everywhere", sorted({*before, *(set(tools) - set(failed))}))
+        print("Not protected: " + ", ".join(connect.NAMES[tool] for tool in failed) + ". XOVA could not safely change its settings file.", file=sys.stderr)
+    return _result({"whole_computer": report, "notice": "Restart open AI sessions. Codex also asks you to trust the new check. Type /hooks in Codex to do that."})
+
+
 def _connect(args, client):
     from . import connect
     from .wire import require
     require(set(args.tools) <= set(connect.NAMES), "Choose from claude-code, codex and cursor")
     if args.command == "disconnect":
-        return _result({"disconnected": connect.disconnect(client, args.tools or None)})
+        from . import everywhere
+        whole, wrong = {}, None
+        try:
+            whole = everywhere.disconnect(client, args.tools or None) if client.vault.get("everywhere") else {}
+        except ValueError as exc:
+            wrong = str(exc)
+        left = [connect.NAMES[tool] for tool, row in whole.items() if "blocked" in row.values()]
+        if left or wrong:
+            print("The check for the whole computer is still in place" + (f" for {', '.join(left)}. XOVA could not safely change its settings file."
+                                                                       if left else f". {wrong}."), file=sys.stderr)
+        result = {"whole_computer": whole}
+        if not args.everywhere:
+            result = {"disconnected": connect.disconnect(client, args.tools or None), **(result if whole else {})}
+        return _result(result, 1 if left or wrong else 0)
     client.poll()
     client.cached()
+    if args.everywhere:
+        return _everywhere(args, client)
     folder = client.scope.directory
     tools = args.tools or connect.found(folder)
     require(tools, "No supported AI coding tool was found. Name one, for example: xova-presence connect codex")

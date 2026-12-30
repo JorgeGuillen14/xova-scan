@@ -11,8 +11,8 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 from .options import understood
-from .scope import RESTRICTED
 
+RESTRICTED = re.compile(r"(?:^|[._ -])(?:secrets?|keys?|token|credential[s]?|passwords?|private|id_rsa|auth)(?:$|[._ -])", re.I)
 # The registry's kinds of work, with the actions each may be. Both programs must agree on this table.
 KINDS = {
     "write": ("create", "edit"), "look": ("execute", "read"), "check": ("execute",), "save": ("execute",),
