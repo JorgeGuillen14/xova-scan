@@ -116,6 +116,10 @@ class EverywhereTests(PresenceCase):
         (app / "blocked").mkdir(parents=True)
         ask = lambda command: self.program(json.dumps({"session_id": "s", "cwd": str(self.other), "tool_name": "Bash", "tool_input": {"command": command}}).encode(), state=app)
         assert "deny" in json.dumps(ask("rm -rf customer-secret-plan")) and ask("ls") == {}
+        for command in (f"mkdir '{app}/blocked/0.json'", f"touch '{str(app).upper()}/PROTECTION.JSON'", f"echo x > '{app}/protection.json'"):
+            assert "deny" in json.dumps(ask(command)), command
+        for note in sorted((app / "blocked").iterdir())[1:]:
+            note.unlink()
         [note] = (app / "blocked").iterdir()
         kept = json.loads(note.read_text())
         self.assertEqual((note.suffix, kept["tool"], set(kept)), (".json", "claude-code", {"tool", "at"}))
@@ -129,7 +133,8 @@ class EverywhereTests(PresenceCase):
         app = self.home / "Applications/XOVA.app"
         (app / "python").mkdir(parents=True)
         with patch.object(sys, "prefix", str(app / "python")):
-            for command in (f"mv '{app}' ~/.Trash/", "python3 -I /x/this_computer.py remove --save-to y", "/x/this_computer.py start-over", f"mv '{app.parent}' other"):
+            for command in (f"mv '{app}' ~/.Trash/", "python3 -I /x/this_computer.py remove --save-to y", "/x/this_computer.py start-over", f"mv '{app.parent}' other",
+                            f"cp /dev/null '{app}/python/bin/python3'", f"mv '{app}/python/bin' /tmp/x", f"echo x > '{str(app).upper()}/python/x'"):
                 assert self.blocked(command), command
             for command in ("python3 /x/this_computer.py state", "python3 -m pytest tests/test_this_computer.py", "mv notes.txt old.txt"):
                 assert not self.blocked(command), command

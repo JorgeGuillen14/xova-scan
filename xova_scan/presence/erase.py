@@ -444,9 +444,16 @@ class Judge:
             paths = {*places, *(place.resolve() for place in places)}
         except (OSError, RuntimeError):
             return True
-        kept = [Path(str(path).lower()) for path in (own, Path(sys.prefix).resolve(), home / ".claude/settings.json", home / ".codex/hooks.json", home / ".cursor/hooks.json")]
-        return any(SETTINGS.search(path.as_posix()) or SERVICE.search(path.as_posix()) or path.is_relative_to(own)
+        kept = [Path(str(path).lower()) for path in (own, *self.program(), home / ".claude/settings.json", home / ".codex/hooks.json", home / ".cursor/hooks.json")]
+        inside = [Path(str(path).lower()) for path in (own, *self.program())]  # Upper and lower case name the same file on a Mac and on Windows.
+        return any(SETTINGS.search(path.as_posix()) or SERVICE.search(path.as_posix()) or any(Path(str(path).lower()).is_relative_to(k) for k in inside)
                    or whole and any(k.is_relative_to(Path(str(path).lower())) for k in kept) for path in paths)
+
+    def program(self):
+        """The app or the separate environment that runs this check. Never a Python that the whole computer shares."""
+        prefix = Path(sys.prefix).resolve()
+        app = next((place for place in (prefix, *prefix.parents) if place.suffix == ".app"), None)
+        return [app] if app else [prefix] if (prefix / "pyvenv.cfg").is_file() else []
 
     def spare(self, value):
         """A temporary file, or something that a project's own tools make again."""
@@ -527,7 +534,7 @@ class Judge:
             return not (options and not names and {"--help", "--version"} & set(options)) and self.gone(names)
         if program.startswith("mkfs") or program in ("shutdown", "reboot", "halt"):
             return True
-        if program in ("mv", "ln", "cp", "install", "tee", "touch", "chmod", "chown", "chflags", "sed", "perl", "ditto"):
+        if program in ("mv", "ln", "cp", "install", "mkdir", "tee", "touch", "chmod", "chown", "chflags", "sed", "perl", "ditto"):
             return self.changed(program, args)
         if program in ("apply_patch", "applypatch"):
             found = [patched(text) for text in [*args, *each.fed]]
