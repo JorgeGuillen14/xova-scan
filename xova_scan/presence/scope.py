@@ -7,6 +7,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+from .commands import RESTRICTED
 from .vault import safe_location
 from .wire import digest, require
 
@@ -16,7 +17,6 @@ ALLOWED_SUFFIX = frozenset({
     ".json", ".yaml", ".yml", ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".rb", ".sql", ".swift", ".toml",
 })
 RESERVED = {"con", "prn", "aux", "nul", *(f"{kind}{i}" for kind in ("lpt", "com") for i in range(1, 10))}
-RESTRICTED = re.compile(r"(?:^|[._ -])(?:secrets?|keys?|token|credential[s]?|passwords?|private|id_rsa|auth)(?:$|[._ -])", re.I)
 
 
 def matches_github_origin(raw, repo):

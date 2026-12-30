@@ -116,6 +116,28 @@ A permission to push covers one repository, the commits that were there when it 
 
 Claude Code and Codex were tested with their installed programs and a scripted local model. Cursor was tested only against its published hook format.
 
+### One limit in every folder
+
+The rules above cover the work folder. A person can also add one limit for every other folder on the computer:
+
+```sh
+xova-presence connect --everywhere       # Or name them: connect --everywhere claude-code codex
+xova-presence disconnect --everywhere    # Takes only this check out again
+```
+
+It blocks two things: erasing work, and turning a protection off. Everything else goes on as before, with no question, no record and no contact with the registry. XOVA lists the files it will change and asks first. Before it changes them, it starts the check and makes sure that it blocks.
+
+- **Still allowed:** deleting temporary files, caches, and build folders that the project's own `.gitignore` names.
+- **Where it goes:** `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.cursor/hooks.json`, with a short rule in `~/.claude/rules/xova.md` and `~/.codex/AGENTS.md`. Other settings stay. Restart open sessions. Codex asks the person to trust the check once with `/hooks`.
+- **What is recorded:** that something was blocked, when, and by which tool. Never the command, the folder or a file name.
+- **When XOVA has a fault:** it still blocks when its server or its records are away. If the check itself cannot start, work goes on, because a fault in XOVA must not stop a whole computer.
+- **Before you uninstall XOVA:** run `xova-presence disconnect --everywhere`, or the tools will keep reporting a check that cannot start.
+- **If `disconnect` cannot run:** remove the entry that names `xova_scan.presence.everywhere` from the settings files above.
+
+This check reads commands. It is a safety net against ordinary mistakes, not a sandbox and not a defense against someone who tries to get around it. It cannot see what a script, a program or a connected tool does inside, and it does not stop a file from being overwritten. It sometimes blocks a harmless deletion. Keep backups.
+
+It was tested on macOS with the installed Claude Code and Codex. For Cursor, only its published hook format was used.
+
 ### Independent check of a pending change
 
 For a create or edit, use the exact proposed complete UTF-8 bytes. Compare the request reference and digest with the reviewer over a separate channel. Do not insert text in a shell command, paste it into the registry or add a newline. The local comparison refreshes policy and checks the current revision. It cannot approve, redeem or execute a change.

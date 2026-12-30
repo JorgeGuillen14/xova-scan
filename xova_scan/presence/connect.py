@@ -4,6 +4,7 @@ XOVA writes only its own files, its own marked section and its own hook entry. E
 """
 
 import json
+import math
 import os
 import re
 import secrets
@@ -141,9 +142,9 @@ def _section(text, body, first=True):
     return text[:start] + after.removeprefix("\r").removeprefix("\n").removeprefix("\r").removeprefix("\n")
 
 
-def _rules(root, tool, body, mine=None):
+def _rules(root, tool, body, mine=None, name=None):
     """Bring one tool's rules file up to date, or take XOVA's part out when there is no body."""
-    path = root / RULES[tool]
+    path = root / (name or RULES[tool])
     before = _read(path)
     if tool == "codex":
         after = _section(before or "", body)
@@ -169,11 +170,24 @@ def _rules(root, tool, body, mine=None):
             after = None
     changed = _write(root, path, before, after)
     if body and tool == "codex":
-        if (root / "AGENTS.override.md").exists():
+        if path.with_name("AGENTS.override.md").exists():
             return "hidden"  # Codex reads that file in place of this one.
         if len(f"{START}\n{body}{END}".encode()) > CODEX_LIMIT:
             return "too_long"
     return ("new" if before is None or tool == "codex" and START not in before else "updated") if changed else "current"
+
+
+def _whole(pairs):
+    """Refuse a file that names something twice. Writing it back would lose one of them."""
+    data = dict(pairs)
+    require(len(data) == len(pairs))
+    return data
+
+
+def _number(text):
+    value = float(text)
+    require(math.isfinite(value))
+    return value
 
 
 def _ours(hook):
@@ -185,6 +199,8 @@ def _ours(hook):
             [w.strip('"') for w in shlex.split(hook["command"], posix=False)] if os.name == "nt" else shlex.split(hook["command"]))
     except ValueError:
         return False
+    if words[1:5] == ["-I", "-m", "xova_scan.presence.everywhere", "--state"] and Path(str(words[0])).is_absolute():
+        return True
     if len(words) < 7 or words[1:5] != ["-I", "-m", "xova_scan.presence.cli", "--state"] or not Path(str(words[0])).is_absolute():
         return False
     rest = [word for word in words[6:] if word != "--pilot-file-key"]
@@ -219,12 +235,12 @@ def _entries(tool, state, pilot):
             for event, matcher in CURSOR_EVENTS.items()}
 
 
-def _hook(root, tool, entries):
+def _hook(root, tool, entries, name=None):
     """Add, refresh or take out XOVA's own entry. Keep every other setting and its order."""
-    path = root / SETTINGS[tool]
+    path = root / (name or SETTINGS[tool])
     before = _read(path)
     try:
-        data = json.loads(before) if before and before.strip() else {}
+        data = json.loads(before, object_pairs_hook=_whole, parse_float=_number, parse_constant=_number) if before and before.strip() else {}
         require(type(data) is dict and type(data.get("hooks", {})) is dict
                 and all(type(items) is list for items in data.get("hooks", {}).values()))
     except ValueError:

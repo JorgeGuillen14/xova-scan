@@ -238,6 +238,12 @@ class Client:
 
     def _disconnect(self):
         """An offboarded person keeps their files without XOVA's rules or checks in them."""
+        if self.vault.get("everywhere"):
+            from . import everywhere
+            try:
+                everywhere.disconnect(self)
+            except Exception:
+                self.vault.put("last_event", "Offboarded. Remove the XOVA parts from your AI tool settings.")
         if self.vault.get("tools"):
             from .connect import disconnect
             try:
@@ -466,7 +472,12 @@ class Client:
         except transport.Disconnected:
             online = False
         if self.vault.get("state") == "active":
+            from . import everywhere
             from .connect import refresh
+            try:
+                everywhere.refresh(self)
+            except (OSError, ValueError):
+                self.vault.put("last_event", "XOVA could not check its part for the whole computer.")
             before = self.vault.get("tools_report")
             if refresh(self) != before and online and before is not None:
                 self.poll()
@@ -475,6 +486,7 @@ class Client:
         return online
 
     def status(self):
+        from .everywhere import protected
         info = self.vault.get("identity", {})
         archived, size = self.vault.archive_usage()
         bundle = self.vault.get("bundle")
@@ -509,5 +521,5 @@ class Client:
                 "archived": archived, "archived_bytes": size,
                 "archive_needs_attention": archived >= MAX_ARCHIVED or size + 66560 > MAX_ARCHIVE_BYTES,
                 "queued": queued, "queue_needs_attention": queued is None, "unreported_losses": losses,
-                "tools": self.vault.get("tools_report", {}), "requests": pending, "privacy": NOTICE.get(info.get("class")),
+                "tools": self.vault.get("tools_report", {}), "whole_computer": protected(self.vault), "requests": pending, "privacy": NOTICE.get(info.get("class")),
                 "notice": PRIVACY + (" " + GITHUB_NOTICE if checked else ""), "storage": "private pilot file" if self.vault.pilot else "OS credential store"}
