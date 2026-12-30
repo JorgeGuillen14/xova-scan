@@ -7,6 +7,7 @@ person's own or a connected tool does inside. When a deletion is seen but its pl
 
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -443,7 +444,7 @@ class Judge:
             paths = {*places, *(place.resolve() for place in places)}
         except (OSError, RuntimeError):
             return True
-        kept = [Path(str(path).lower()) for path in (own, home / ".claude/settings.json", home / ".codex/hooks.json", home / ".cursor/hooks.json")]
+        kept = [Path(str(path).lower()) for path in (own, Path(sys.prefix).resolve(), home / ".claude/settings.json", home / ".codex/hooks.json", home / ".cursor/hooks.json")]
         return any(SETTINGS.search(path.as_posix()) or SERVICE.search(path.as_posix()) or path.is_relative_to(own)
                    or whole and any(k.is_relative_to(Path(str(path).lower())) for k in kept) for path in paths)
 
@@ -545,6 +546,8 @@ class Judge:
             return any(re.match(r"--dangerously-|--yolo$|--no-hooks$", a) or "bypassPermissions" in a or "disableAllHooks" in a for a in args)
         if program == "xova-presence" or "xova_scan.presence.cli" in args:
             return any(a in ("disconnect", "retire") for a in args)
+        if any(a.endswith("this_computer.py") for a in (program, *args)):
+            return any(a in ("remove", "start-over") for a in args)  # The XOVA app's own steps. A person takes them in its window.
         return False
 
     def move(self, targets, each):
