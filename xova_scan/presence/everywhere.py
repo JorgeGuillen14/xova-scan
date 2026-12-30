@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import json
 import os
+import secrets
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,7 @@ XOVA checks what {name} is about to do, in every folder. It blocks erasing work 
 - Some folders have more rules. Follow the stricter one.
 """
 # This program must start and judge even when a part of XOVA that it does not need for that is missing. Import the rest where it is used.
+NOTES, MOST_NOTES = "blocked", 1000
 RECORDING = 6  # Seconds. The tool stops waiting after 20, and then the action would go on.
 
 
@@ -70,7 +72,10 @@ def check(directory, pilot, raw, tool, trial=False):
 
     def record():
         with contextlib.suppress(Exception):  # Without its records, XOVA still blocks this.
-            _record(directory, pilot, tool, session, name, values, Path(folder))
+            if (directory / NOTES).is_dir():
+                _note(directory / NOTES, tool)
+            else:
+                _record(directory, pilot, tool, session, name, values, Path(folder))
     work = threading.Thread(target=record, daemon=True)
     if not trial:
         work.start()
@@ -78,6 +83,16 @@ def check(directory, pilot, raw, tool, trial=False):
     if tool == "cursor":
         return {"permission": "deny", "user_message": BLOCKED, "agent_message": BLOCKED}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": BLOCKED}}
+
+
+def _note(folder, tool):
+    """For the XOVA app, which has no device records: only which tool was stopped, and when. The app collects it."""
+    if len(os.listdir(folder)) >= MOST_NOTES:
+        return  # The app has not looked for a long time. It still blocks.
+    name = f"{time.time_ns()}-{secrets.token_hex(8)}"
+    waiting = folder / f".{name}"
+    waiting.write_text(json.dumps({"tool": tool, "at": int(time.time())}))
+    waiting.replace(folder / f"{name}.json")
 
 
 def _recent(vault):
