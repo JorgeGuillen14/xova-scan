@@ -42,7 +42,7 @@ def dangerous(name, values, cwd, state, tool=None):
     """Whether this call would erase work or turn a protection off."""
     if name in ("Bash", "PowerShell", "Shell"):
         command = values.get("command")
-        return type(command) is str and erases(command, cwd, state, name == "PowerShell" or WINDOWS and tool == "codex")  # Codex there runs PowerShell under the name Bash.
+        return type(command) is str and erases(command, cwd, state, name == "PowerShell" or WINDOWS and tool in ("codex", "cursor"))  # They run PowerShell there under another name.
     if name == "apply_patch":
         files, removes, _ = patched(values.get("command"))
         return bool(removes) or any(Judge(cwd, state).guarded(file) for file in files)

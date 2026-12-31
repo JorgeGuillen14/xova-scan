@@ -71,11 +71,11 @@ def _write(root, path, before, after):
     """Replace a file in one step, only if it is still what was read."""
     if before == after:
         return False
-    require(after is None or len(after.encode("utf-8")) <= MAX_TEXT, "The file would be too large to keep up to date")
     if after is not None and before and "\r\n" in before and "\n" not in before.replace("\r\n", ""):
         after = after.replace("\r\n", "\n").replace("\n", "\r\n")  # Windows wrote it this way, so it stays this way.
         if after == before:
             return False
+    require(after is None or len(after.encode("utf-8")) <= MAX_TEXT, "The file would be too large to keep up to date")
     _folder(root, path)
     if after is None:
         require(_read(path) == before, "The file changed")

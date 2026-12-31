@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from xova_scan.presence import erase
+from xova_scan.presence import erase, windows_words
 
 BLOCKED = r"""
 rm -rf src
@@ -388,6 +388,108 @@ while IFS= read -r f; do echo "$f"; done < x
     "git commit -m \"$(cat <<'EOF'\nDon't break it (yet\nEOF\n)\" && git push", ""]
 
 
+STARTED_BLOCKED = r"""
+cmd /c del work.txt
+cmd.exe /C rd /s /q src
+cmd //c 'del /q src'
+cmd /s /c "rmdir /s /q src"
+cmd /d /s /c erase a.txt
+cmd /c git push --force
+cmd /c 'if exist a.txt del a.txt'
+cmd /c "if exist src rd /s /q src"
+cmd /c 'if not exist b del a.txt'
+cmd /c 'if "%X%"=="1" del a.txt'
+cmd /c 'if exist src (rd /s /q src) else del b'
+cmd /c 'if exist node_modules (echo no) else (del b)'
+cmd /c 'for %f in (*.txt) do del %f'
+cmd /c 'for /d %d in (*) do rd /s /q %d'
+cmd /c 'for /d %d in (*) do @if exist %d rd /s /q %d'
+cmd /c '@del a.txt'
+cmd /c 'call del a.txt'
+cmd /c 'd^el a.txt'
+cmd /c '"del" a.txt'
+cmd /cdel a.txt
+cmd /c 'del/q a.txt'
+cmd /c 'cd src && del a.txt'
+cmd /c 'echo x & del a.txt'
+cmd /c 'dir | del a.txt'
+cmd /c 'start /wait cmd /c del a.txt'
+cmd /c start /wait cmd /c del a.txt
+cmd /c 'format d:'
+cmd /c 'del %USERPROFILE%\notes.txt'
+cmd /c 'del %TEMP%\..\a.txt'
+winpty cmd /c del a.txt
+echo 'del src' | cmd
+npm test && cmd /c del a.txt
+powershell -Command Remove-Item src
+powershell.exe -NoProfile -ExecutionPolicy Bypass -c 'Remove-Item -Recurse src'
+powershell -exec bypass -c 'Remove-Item src'
+powershell -Exec Bypass -Command "Remove-Item -Recurse src"
+powershell -nop -exec bypass Remove-Item src
+powershell -win hidden -c 'Remove-Item src'
+powershell -v 5 -c 'del a'
+pwsh -settingsfile x.json -c 'del a'
+pwsh -custompipename x -c 'del a'
+pwsh -c 'ls; ri src'
+powershell 'Remove-Item src'
+powershell -NoProfile "Get-ChildItem | Remove-Item"
+pwsh -Command 'git reset --hard'
+powershell -e not-readable
+echo 'Remove-Item src' | powershell -
+powershell -c "[IO.File]::Delete('a.txt')"
+powershell -c "(Get-Item a.txt).Delete()"
+powershell -c "iex 'Remove-Item src'"
+powershell -c 'powershell -c "cmd /c del a"'
+""".strip().splitlines()
+STARTED_ALLOWED = r"""
+cmd /c dir
+cmd /c 'npm test'
+cmd.exe /c echo del
+cmd /c 'echo (del) x'
+cmd /c rmdir /s /q node_modules
+cmd /c 'rd /s /q node_modules 2>nul'
+cmd /c 'if exist node_modules rd /s /q node_modules'
+cmd /c 'del %TEMP%\x.log'
+cmd /c python -m pytest
+cmd /c git commit -m 'fix; rm old stuff'
+cmd /c git commit -m 'Clean up (del key) handling'
+cmd /c 'git log --pretty="%h (rm)"'
+cmd /c 'python -c "x=1; del x"'
+cmd /c 'for %f in (del rm) do echo %f'
+cmd /c 'type a.txt > b.txt'
+powershell -Command Get-ChildItem
+pwsh -NoProfile -c 'Get-Process | Format-Table'
+powershell -File build.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
+pwsh --version
+powershell -Version 5 -c ls
+pwsh /Users/me/deploy.ps1 -e prod
+pwsh -NoProfile /srv/x.ps1 -enc utf8
+pwsh ./deploy.ps1 -e prod
+powershell -c "git commit -m 'Handle key (del) press'"
+powershell -c "rg '(rm|del)' src"
+powershell -c "rg 'format|rm ' src"
+powershell -c "node -e 'cache.delete()'"
+powershell -c 'rm $env:TEMP/x.log'
+powershell -c "Remove-Item -WhatIf src"
+""".strip().splitlines()
+POWERSHELL_BLOCKED = [
+    "Remove-Item -WhatIf:$false src", "& \"Remove-Item\" src", "Microsoft.PowerShell.Management\\Remove-Item src", "$x=Remove-Item src", "$x = Remove-Item src", "gci | % Delete",
+    "gci | % { Remove-Item $_ }", "gci | ForEach-Object { $_.Delete() }", "'del a' | iex", "if ($a) { del b }", "if (Test-Path src) { Remove-Item -Recurse src }", "try { ri a } catch { }",
+    "Remove-Item node_modules, src", "Remove-Item $path", "Remove-Item \"$env:TEMP\\..\\a\"", "Remove-Item -Path src -ErrorAction SilentlyContinue", "rm -r src 2>$null",
+    "Rem`ove-Item src", "\"$(Remove-Item src)\"", "echo ok # no\nrm src", "Start-Process cmd -ArgumentList '/c del a.txt'", "Start-Process powershell '-c Remove-Item src'",
+    "cmd /c 'rd /s /q src'", "bash -c 'rm -rf src'", "git push --force", "cd src; git reset --hard", "Clear-Content a.txt", "Format-Volume D", "Clear-RecycleBin -Force",
+    "[System.IO.Directory]::Delete('src', $true)", "function x { del a }", "@'\ntext\n'@; del a", "Set-Content ~/.claude/settings.json '{}'", "'{}' > ~/.claude/settings.json",
+    "Copy-Item a.json $HOME/.claude/settings.json", "return Remove-Item a"]
+POWERSHELL_ALLOWED = [
+    "git commit -m \"Fix crash (rm of empty list)\"", "rg '(rm|del)' .", "@'\ndel x\n'@ | python -", "git commit -m \"one\nformat the code\nrm it\"", "python -c \"d={}; del d\"",
+    "Select-String -Pattern 'x.Delete()' a.cs", "rg \"\\.Delete()\" src", "node -e \"new Map().delete()\"", "Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue",
+    "rm -r node_modules 2>$null", "rm $env:TEMP/x.log", "Remove-Item \"$env:TEMP\\made\\x\" -Recurse", "Remove-Item src -WhatIf", "# rm src", "<# rm src #> ls", "npm run format",
+    "$rm = 1; $rm", "Get-Content a | Set-Content b.txt", "if (Test-Path node_modules) { rm -r node_modules }", "ls | % { $_.Name }", "Write-Host 'rm src'", "npm test; if ($?) { npm run build }",
+    "Get-ChildItem -Filter del", "foreach ($f in 1..3) { echo $f }", "Copy-Item a b", "mkdir made", "$items.Remove('x')", "New-Item -ItemType Directory made", "git rm --cached a.txt",
+    "Start-Process notepad -ArgumentList 'del.txt'", "python - <<'x'"]
+
+
 class EraseTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -404,7 +506,8 @@ class EraseTests(unittest.TestCase):
         (self.work / "dist").mkdir()
         (self.temporary / "link").symlink_to(self.work)
         for change in (patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
-                       patch.object(erase, "temporary", lambda: {self.temporary})):
+                       patch.object(erase, "temporary", lambda: {self.temporary}),
+                       patch.object(windows_words.tempfile, "gettempdir", lambda: str(self.temporary))):
             change.start()
             self.addCleanup(change.stop)
 
@@ -434,19 +537,18 @@ class EraseTests(unittest.TestCase):
             assert not erase.erases(command, self.work, self.state, True), command
 
     def test_windows_programs_inside_any_shell(self):
-        def hidden(text):
-            return base64.b64encode(text.encode("utf-16-le")).decode()
-        for command in ("cmd /c del work.txt", "cmd.exe /C rd /s /q src", "cmd //c 'del /q src'", "cmd /s /c \"rmdir /s /q src\"", "cmd /d /s /c erase a.txt", "cmd /c git push --force",
-                        "powershell -Command Remove-Item src", "powershell.exe -NoProfile -ExecutionPolicy Bypass -c 'Remove-Item -Recurse src'", "pwsh -c 'ls; ri src'",
-                        "powershell 'Remove-Item src'", "powershell -NoProfile \"Get-ChildItem | Remove-Item\"", "pwsh -Command 'git reset --hard'",
-                        f"powershell -enc {hidden('Remove-Item src')}", f"pwsh -EncodedCommand {hidden('git push --force')}", "powershell -e not-readable",
-                        "echo 'Remove-Item src' | powershell -", "echo 'del src' | cmd", "powershell -c \"[IO.File]::Delete('a.txt')\"", "powershell -c \"(Get-Item a.txt).Delete()\"",
-                        "powershell -c \"iex 'Remove-Item src'\"", "npm test && cmd /c del a.txt"):
+        hide = lambda text: base64.b64encode(text.encode("utf-16-le")).decode()  # noqa: E731
+        for command in (*STARTED_BLOCKED, f"powershell -enc {hide('Remove-Item src')}", f"pwsh -EncodedCommand {hide('git push --force')}",
+                        f"powershell -exec bypass -enc {hide('Remove-Item src')}", f"powershell -nop -w hidden -e {hide('del src')}"):
             assert self.erases(command), command
-        for command in ("cmd /c dir", "cmd /c 'npm test'", "cmd.exe /c echo del", "powershell -Command Get-ChildItem", "pwsh -NoProfile -c 'Get-Process | Format-Table'",
-                        "powershell -File build.ps1", "powershell -ExecutionPolicy Bypass -File build.ps1", "cmd /c rmdir /s /q node_modules", "pwsh --version", "powershell -Version 5 -c ls",
-                        f"powershell -enc {hidden('Get-ChildItem')}", "cmd /c python -m pytest"):
+        for command in (*STARTED_ALLOWED, f"powershell -enc {hide('Get-ChildItem')}"):
             assert not self.erases(command), command
+
+    def test_powershell_reads_quotes_values_and_options(self):
+        for command in POWERSHELL_BLOCKED:
+            assert erase.erases(command, self.work, self.state, True), command
+        for command in (*POWERSHELL_ALLOWED, f"rm '{self.temporary}/x.log'"):
+            assert not erase.erases(command, self.work, self.state, True), command
 
     def test_long_input_is_judged_in_time(self):
         for text in (">a " * 100_000, "$a " * 300_000, "echo 'x' && " * 20_000, "$(" * 20_000, '"$(' * 20_000, "<<a " * 20_000, "a=1;" * 50_000, "echo {" + "a," * 60_000, "x || cd a; " * 200):
@@ -454,7 +556,21 @@ class EraseTests(unittest.TestCase):
             assert self.erases(text + "\nrm -rf src") or text[0] == "<", text[:10]  # There the shell reads it as input too.
             assert time.monotonic() - start < 12, (text[:10], time.monotonic() - start)
 
+    def test_long_windows_input_is_judged_in_time(self):
+        for text in ("echo iex " + " " * 100_000 + "x", "\n" * 200_000, "$(" * 50_000, '"$(' * 50_000, "'" * 99_999, "@'\n" * 50_000, "a," * 100_000, "`" * 100_001, "<#" * 100_000,
+                     "x.Delete(" * 50_000, "{" * 100_000, ">" * 100_000, "$x=" * 50_000, "&" * 100_000, "-" * 100_000):
+            for command, windows in ((text, True), ("powershell -c '" + text.replace("'", "") + "'", False), ("cmd /c '" + text.replace("'", "") + "'", False)):
+                start = time.monotonic()
+                erase.erases(command, self.work, self.state, windows)
+                assert time.monotonic() - start < 8, (text[:10], windows, time.monotonic() - start)
+        for long in ("echo a; " * 20_000, "\n" * 100_000):
+            assert erase.erases(long + "Remove-Item src", self.work, self.state, True), long[:8]
+
     def test_no_text_makes_it_fail(self):
+        for text in ("@'", '@"\n', "&", "&&", "|", ";;", ")", "}", "<#", "#", "`", "$(", '"$(', "%", "=", "$x =", "if", "for", "@", ">", "2>", ".Delete(", "iex", "start", "cmd /c", "cmd /c if",
+                     "cmd /c for", "cmd /c ^", "powershell -c", "powershell -enc", "powershell -v", "Remove-Item -ErrorAction"):
+            erase.erases(text, self.work, self.state, True)
+            self.erases(text)
         for text in ("'", '"', "`", "$(", "${", "<<", "<<EOF", ">", "((", "\\", "a\0b", "$((", "|&", "&>", "for", "env", "xargs", "timeout",
                      "git", "git -c", "rm", "find -exec", "cd -", "$" * 500, "(" * 500):
             self.erases(text)

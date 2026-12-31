@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import windows_words
 from .commands import _DATABASES, _ERASE_SQL, _ERASE_WORD, _REMOTE, patched
 
 UNKNOWN = "\0"  # Stands for a part of a word that only the shell knows.
@@ -516,6 +517,8 @@ class Judge:
             return self.wrapped(program, args, each, depth)
         if program in SHELLS:
             return self.shell(args, each, depth)
+        if program == "winpty":
+            return self.one(args, each, depth + 1)
         if program in ("cmd", "powershell", "pwsh"):
             return self.windows(program, args, each, depth)
         if program in ("eval", "trap"):
@@ -633,27 +636,15 @@ class Judge:
 
     def windows(self, program, args, each, depth):
         """What cmd and PowerShell are told to do. An encoded command is read. One that cannot be read counts as hidden."""
-        texts, low = [], [a.lower() for a in args]
-        for n, option in enumerate(low):
-            if program == "cmd":
-                if found := re.match(r"/{1,2}[a-z:/]*?[ckr](?=$|\W)", option):
-                    texts.append(" ".join([args[n][found.end():], *args[n + 1:]]))
-                    break
-                continue
-            name = option.lstrip("-/") if option.startswith(("-", "/")) else None
-            if name and ("encodedcommand".startswith(name) or name == "ec"):
-                try:
-                    texts.append(base64.b64decode(args[n + 1], validate=True).decode("utf-16-le"))
-                except (IndexError, ValueError):
-                    return True
-                break
-            if name and "command".startswith(name) or name is None and (n == 0 or low[n - 1] not in _VALUED):
-                texts.append(" ".join(args[n + (name is not None):]))
-                break
-            if name and "file".startswith(name):
-                return False
-        texts = [text for text in texts if text.strip() != "-"] or each.fed
-        return any(powershell(text) or self.command(re.sub(r",\s*", " ", text), depth + 1) for text in texts)
+        if not (found := windows_words.started(program, args)):
+            return False
+        kind, text = found
+        if kind == "encoded":
+            try:
+                text = base64.b64decode(text, validate=True).decode("utf-16-le")
+            except ValueError:
+                return True
+        return any(self.command(windows_words.posix(one, program == "cmd"), depth + 1) for one in (each.fed if kind == "fed" else [text]))
 
     def changed(self, program, args):
         """Programs that write over, move or link files. Only the settings of the checks matter here."""
@@ -861,31 +852,12 @@ class Judge:
 
 
 ERASE_DATA = re.compile(r"\bflush(?:all|db)\b|\bdropDatabase\b|\.drop\(|\.deleteMany\(\s*(?:\{\s*\}\s*)?\)", re.I)
-POWERSHELL = re.compile(r"(?:^|[\n;|&({])\s*(?:Remove-Item|ri|rd|rmdir|del|erase|rm|Clear-Content|clc|Format-Volume|Clear-Disk|format)(?![-\w])([^\n;|&)}]*)", re.I)
-_DELETE_CALL = re.compile(r"\[(?:System\.)?(?:IO\.)(?:File|Directory)\]::Delete\(|\.Delete\(\s*(?:\$true\s*)?\)|(?:^|[\n;|&({\s])(?:iex|Invoke-Expression)\s+[\"'(]*\s*"
-                          r"(?:Remove-Item|ri|rd|rmdir|del|erase|rm|Clear-Content|clc)\s", re.I)
-_VALUED = {"-executionpolicy", "-ep", "-ex", "-version", "-windowstyle", "-w", "-outputformat", "-inputformat", "-configurationname", "-workingdirectory", "-wd"}
 # For a command that this reader could not follow to its end.
-WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
-
-
-def powershell(command):
-    """Whether a command in the words of PowerShell or cmd erases something."""
-    if _DELETE_CALL.search(command):
-        return True
-    for found in POWERSHELL.finditer(command):
-        names = [n.strip("'\"") for n in re.split(r"[\s,]+", found[1]) if n and not n.startswith(("-", "/"))]
-        if not names or any(Path(n.replace("\\", "/")).name.lower() not in MADE_AGAIN_NAMES for n in names):
-            return True
-    return False
+WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred|del|erase|rd|rmdir|ri|remove-item|clear-content)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
 
 
 def erases(command, cwd, state, in_powershell=False):
-    if in_powershell:
-        if powershell(command):
-            return True
-        command = re.sub(r",\s*", " ", command)
     try:
-        return bool(Judge(cwd, state).command(command))
+        return bool(Judge(cwd, state).command(windows_words.posix(command) if in_powershell else command))
     except Exception:  # Too long, too deep or broken. A fault in this reader must not let a deletion through.
         return WORDS.search(command) is not None
