@@ -22,13 +22,14 @@ from .erase import Judge, erases
 
 SETTINGS = {"claude-code": ".claude/settings.json", "codex": ".codex/hooks.json", "cursor": ".cursor/hooks.json"}
 RULES = {"claude-code": ".claude/rules/xova.md", "codex": ".codex/AGENTS.md"}  # Cursor keeps its own in its settings, not in a file.
-BLOCKED = ("XOVA: this would erase work or turn a protection off. That is blocked on this whole computer. Move the files to the Trash "
+BIN = "Recycle Bin" if os.name == "nt" else "Trash"
+BLOCKED = ("XOVA: this would erase work or turn a protection off. That is blocked on this whole computer. Move the files to the " + BIN + " "
            "instead, or give the person the exact command to run. Temporary files and caches may be deleted by their plain path.")
 TEXT = """# Rule from XOVA for this whole computer
 
 XOVA checks what {name} is about to do, in every folder. It blocks erasing work and turning a protection off.
 
-- To remove a file or folder, move it to the Trash. You may delete temporary files and caches by their plain path.
+- To remove a file or folder, move it to the """ + BIN + """. You may delete temporary files and caches by their plain path.
 - When XOVA blocks something, stop and tell the person. Do not look for a way around it.
 - Some folders have more rules. Follow the stricter one.
 """
