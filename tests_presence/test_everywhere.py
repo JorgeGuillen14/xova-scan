@@ -73,7 +73,7 @@ class EverywhereTests(PresenceCase):
     def test_codex_on_windows_speaks_powershell_under_the_name_bash(self):
         for command in ("Remove-Item -Recurse src", "del /q notes.txt", "rd /s /q src"):
             values = {"command": command}
-            with patch.object(everywhere.os, "name", "nt"):
+            with patch.object(everywhere, "WINDOWS", True):
                 assert everywhere.dangerous("Bash", values, self.other, self.home, "codex"), command
                 assert not everywhere.dangerous("Bash", {"command": "Get-ChildItem"}, self.other, self.home, "codex")
             if os.name != "nt":
