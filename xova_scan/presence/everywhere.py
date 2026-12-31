@@ -34,14 +34,15 @@ XOVA checks what {name} is about to do, in every folder. It blocks erasing work 
 """
 # This program must start and judge even when a part of XOVA that it does not need for that is missing. Import the rest where it is used.
 NOTES, MOST_NOTES = "blocked", 1000
+WINDOWS = os.name == "nt"
 RECORDING = 6  # Seconds. The tool stops waiting after 20, and then the action would go on.
 
 
-def dangerous(name, values, cwd, state):
+def dangerous(name, values, cwd, state, tool=None):
     """Whether this call would erase work or turn a protection off."""
     if name in ("Bash", "PowerShell", "Shell"):
         command = values.get("command")
-        return type(command) is str and erases(command, cwd, state, name == "PowerShell")
+        return type(command) is str and erases(command, cwd, state, name == "PowerShell" or WINDOWS and tool in ("codex", "cursor"))  # They run PowerShell there under another name.
     if name == "apply_patch":
         files, removes, _ = patched(values.get("command"))
         return bool(removes) or any(Judge(cwd, state).guarded(file) for file in files)
@@ -67,7 +68,7 @@ def _parts(tool, data):
 def check(directory, pilot, raw, tool, trial=False):
     """The answer for one call. XOVA's records open only after something was found, so ordinary work never waits for them."""
     session, folder, name, values = _parts(tool, json.loads(raw.decode("utf-8")))
-    if not dangerous(name, values, Path(folder), directory):
+    if not dangerous(name, values, Path(folder), directory, tool):
         return {}
 
     def record():

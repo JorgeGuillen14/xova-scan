@@ -68,8 +68,7 @@ class Registry:
         self.offline = False
         self.drop_after = self.decline = self.reply_override = self.bundle_override = None
 
-    def bundle(self):
-        current = now()
+    def bundle(self, current):
         body = {"v": 1, **self.identity, "policy": copy.deepcopy(self.policy), "matrix": compile_table(self.policy),
                 "version": self.version, "issued": current, "expires": current + self.policy["cache_seconds"],
                 "review_due": current + 90 * 86400}
@@ -120,10 +119,10 @@ class Registry:
             else:
                 assert kind == "poll"
         self.calls.append((kind, copy.deepcopy(record)))
-        reply = {"v": 1, **self.identity, "now": now(), "state": self.state, "seq": len(self.events),
+        reply = {"v": 1, **self.identity, "now": (current := now()), "state": self.state, "seq": len(self.events),
                  "last_hash": wire.digest(self.events[-1]) if self.events else None, "challenge": challenge, **extras}
         if self.state == "active":
-            reply["bundle"] = self.bundle()
+            reply["bundle"] = self.bundle(current)  # One moment for both, as the real registry does.
         if self.drop_after == kind:
             self.drop_after = None
             raise transport.Disconnected()

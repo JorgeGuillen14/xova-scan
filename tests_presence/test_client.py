@@ -188,7 +188,7 @@ class ClientTests(PresenceCase):
             with self.subTest(line=transform.__code__.co_firstlineno):
                 self.registry.bundle_override = transform
                 with self.assertRaises(wire.Refusal):
-                    client._validate_bundle(self.registry.pin, self.registry.bundle(), self.client.identity, 0, at=now())
+                    client._validate_bundle(self.registry.pin, self.registry.bundle(now()), self.client.identity, 0, at=now())
         self.registry.bundle_override = None
         self.registry.policy["name"] = "Changed in place"
         with self.assertRaises(wire.Refusal):

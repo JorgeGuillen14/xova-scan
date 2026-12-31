@@ -404,6 +404,7 @@ WINDOWS_APP_DIRS = {"cursor": "Cursor", "anthropicclaude": "Claude", "claude": "
                     "windsurf": "Windsurf", "ollama": "Ollama", "lm studio": "LM Studio", "lm-studio": "LM Studio",
                     "perplexity": "Perplexity", "jan": "Jan", "msty": "Msty", "zed": "Zed", "warp": "Warp",
                     "antigravity": "Antigravity", "granola": "Granola"}
+STORE_APPS = {"openai.chatgpt-desktop": "ChatGPT", "openai.codex": "Codex", "claude": "Claude", "microsoft.copilot": "Copilot"}
 LINUX_DESKTOP = {"cursor": "Cursor", "claude-desktop": "Claude", "claude": "Claude", "windsurf": "Windsurf",
                  "lm-studio": "LM Studio", "lmstudio": "LM Studio", "jan": "Jan", "msty": "Msty", "zed": "Zed",
                  "dev.zed.zed": "Zed", "warp": "Warp", "ollama": "Ollama", "antigravity": "Antigravity",
@@ -444,6 +445,11 @@ def _scan_apps(apps_dir: Path, rep, home: Path, system: str):
                 app = WINDOWS_APP_DIRS.get(e.name.lower())
                 if app:
                     rep.add("ai_app", app, str(e))
+        # An app from the Microsoft Store keeps its settings here, under a name that Windows itself gives out.
+        for e in _app_entries(local / "Packages", rep, directories=True):
+            app = STORE_APPS.get(e.name.lower().rpartition("_")[0])
+            if app:
+                rep.add("ai_app", app, str(e))
         return
     for d in (home / ".local/share/applications", Path("/usr/share/applications"),
               Path("/var/lib/flatpak/exports/share/applications"), Path("/var/lib/snapd/desktop/applications")):

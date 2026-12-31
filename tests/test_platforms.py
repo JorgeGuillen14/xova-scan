@@ -43,6 +43,13 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.names(r, "ai_app"), ["Claude", "Cursor", "Ollama"])
         self.assertEqual(r["activity"]["mcp_tool_calls"].get("webflow (Claude Desktop)"), 1)
 
+    def test_apps_from_the_microsoft_store(self):
+        packages = self.home / "AppData/Local/Packages"
+        for name in ("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0", "Claude_pzs8sxrjxfjjc", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", "ChatGPT"):
+            (packages / name).mkdir(parents=True)
+        r = scan(home=self.home, roots=[self.home / "nocode"], system="Windows")
+        self.assertEqual(self.names(r, "ai_app"), ["ChatGPT", "Claude"])
+
     def test_linux_layout(self):
         cfg = self.home / ".config"
         write(cfg / "Claude/claude_desktop_config.json", SERVERS)

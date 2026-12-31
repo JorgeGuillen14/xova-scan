@@ -5,6 +5,7 @@ known to erase, because everything else goes on without a question. So it cannot
 person's own or a connected tool does inside. When a deletion is seen but its place is not clear, it counts as erasing.
 """
 
+import base64
 import os
 import re
 import sys
@@ -12,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import windows_words
 from .commands import _DATABASES, _ERASE_SQL, _ERASE_WORD, _REMOTE, patched
 
 UNKNOWN = "\0"  # Stands for a part of a word that only the shell knows.
@@ -25,7 +27,7 @@ MADE_AGAIN_NAMES = MADE_AGAIN | {"*.pyc", "*.pyo", ".coverage", ".eslintcache", 
 # Options of these programs that take a separate value, before the command that they start.
 WRAPPERS = {"command": "", "builtin": "", "exec": "a", "nohup": "", "caffeinate": "tw", "stdbuf": "ioe", "nice": "n", "env": "uCSP", "timeout": "sk",
             "gtimeout": "sk", "sudo": "ugpCThDR", "doas": "uC", "xargs": "InPLEJRsad", "parallel": "jNnIaS", "ionice": "cnp", "arch": "", "script": "tT",
-            "time": "of", "watch": "n", "flock": "wE", "setsid": "", "chronic": ""}
+            "time": "of", "watch": "n", "flock": "wE", "setsid": "", "chronic": "", "wsl": "du"}
 LONG = {"--signal", "--kill-after", "--user", "--group", "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file", "--adjustment",
         "--unset", "--chdir", "--jobs", "--interval", "--format", "--output", "--package", "--host", "--prompt", "--class", "--classdata"}
 FIRST = {"timeout", "gtimeout", "script", "flock"}  # Their first plain word is not the command.
@@ -515,6 +517,12 @@ class Judge:
             return self.wrapped(program, args, each, depth)
         if program in SHELLS:
             return self.shell(args, each, depth)
+        if program in ("winpty", "start"):  # As Git's shell on Windows knows them.
+            return self.one(args[next((n for n, a in enumerate(args) if a and a[0] != "/"), len(args)):], each, depth + 1)
+        if program == "robocopy":
+            return any(a.lower() in ("/mir", "/purge") for a in args) and self.gone(args[1:2])
+        if program in ("cmd", "powershell", "pwsh"):
+            return self.windows(program, args, each, depth)
         if program in ("eval", "trap"):
             return self.command(" ".join(args) if program == "eval" else args[0] if args else "", depth + 1, program == "trap")
         if program in ("cd", "pushd", "popd", "chdir"):
@@ -627,6 +635,18 @@ class Judge:
         if script and re.search(r"xova[^/]*(?:/[^/]*)?(?:off|undo|disable|remove)[^/]*$", script, re.I):
             return True
         return (script is None or "-s" in args) and any(self.command(text, depth + 1) for text in each.fed)
+
+    def windows(self, program, args, each, depth):
+        """What cmd and PowerShell are told to do. An encoded command is read. One that cannot be read counts as hidden."""
+        if not (found := windows_words.started(program, args)):
+            return False
+        kind, text = found
+        if kind == "encoded":
+            try:
+                text = base64.b64decode(text, validate=True).decode("utf-16-le")
+            except ValueError:
+                return True
+        return any(self.command(windows_words.posix(one, program == "cmd"), depth + 1) for one in (each.fed if kind == "fed" else [text]))
 
     def changed(self, program, args):
         """Programs that write over, move or link files. Only the settings of the checks matter here."""
@@ -834,19 +854,18 @@ class Judge:
 
 
 ERASE_DATA = re.compile(r"\bflush(?:all|db)\b|\bdropDatabase\b|\.drop\(|\.deleteMany\(\s*(?:\{\s*\}\s*)?\)", re.I)
-POWERSHELL = re.compile(r"(?:^|[\n;|&({])\s*(?:Remove-Item|ri|rd|rmdir|del|erase|rm|Clear-Content|clc|Format-Volume|Clear-Disk|format)(?![-\w])([^\n;|&)}]*)", re.I)
 # For a command that this reader could not follow to its end.
 WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
+WINDOWS_WORDS = re.compile(WORDS.pattern + r"|(?:^|[\s;&|(/`{])(?:del|erase|rd|rmdir|ri|remove-item|clear-content)\s|delete\(", re.I)
+LOOPS = ((re.compile(r"[;\n][ \t]*(?:do|then)\b"), re.compile(r"\b(?:done|fi)\b")), (re.compile(";;"), re.compile(r"\besac\b")))
 
 
-def erases(command, cwd, state, powershell=False):
-    if powershell:
-        for found in POWERSHELL.finditer(command):
-            names = [n.strip("'\"") for n in re.split(r"[\s,]+", found[1]) if n and not n.startswith(("-", "/"))]
-            if not names or any(Path(n.replace("\\", "/")).name.lower() not in MADE_AGAIN_NAMES for n in names):
-                return True
-        command = re.sub(r",\s*", " ", command)
+def erases(command, cwd, state, in_powershell=False):
     try:
-        return bool(Judge(cwd, state).command(command))
-    except Exception:  # Too long, too deep or broken. A fault in this reader must not let a deletion through.
-        return WORDS.search(command) is not None
+        if in_powershell and any(one.search(command) and two.search(command) for one, two in LOOPS) and Judge(cwd, state).command(command):
+            return True  # A tool on Windows may also run Git's shell, and only that one has these words.
+        return bool(Judge(cwd, state).command(windows_words.posix(command) if in_powershell else command))
+    except windows_words.TooDeep:
+        return True
+    except Exception:  # Too long or broken. A fault in this reader must not let a deletion through.
+        return (WINDOWS_WORDS if in_powershell else WORDS).search(command) is not None
