@@ -45,10 +45,10 @@ class PlatformTests(unittest.TestCase):
 
     def test_apps_from_the_microsoft_store(self):
         packages = self.home / "AppData/Local/Packages"
-        for name in ("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0", "Claude_pzs8sxrjxfjjc", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", "ChatGPT"):
+        for name in ("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0", "Claude_pzs8sxrjxfjjc", "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", "ChatGPT"):
             (packages / name).mkdir(parents=True)
         r = scan(home=self.home, roots=[self.home / "nocode"], system="Windows")
-        self.assertEqual(self.names(r, "ai_app"), ["ChatGPT", "Claude"])
+        self.assertEqual(self.names(r, "ai_app"), ["ChatGPT", "Claude", "Microsoft 365 Copilot"])
 
     def test_linux_layout(self):
         cfg = self.home / ".config"

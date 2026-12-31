@@ -404,7 +404,8 @@ WINDOWS_APP_DIRS = {"cursor": "Cursor", "anthropicclaude": "Claude", "claude": "
                     "windsurf": "Windsurf", "ollama": "Ollama", "lm studio": "LM Studio", "lm-studio": "LM Studio",
                     "perplexity": "Perplexity", "jan": "Jan", "msty": "Msty", "zed": "Zed", "warp": "Warp",
                     "antigravity": "Antigravity", "granola": "Granola"}
-STORE_APPS = {"openai.chatgpt-desktop": "ChatGPT", "openai.codex": "Codex", "claude": "Claude", "microsoft.copilot": "Copilot"}
+STORE_APPS = {"openai.chatgpt-desktop": "ChatGPT", "openai.codex": "Codex", "claude": "Claude", "microsoft.copilot": "Copilot",
+              "microsoft.microsoftofficehub": "Microsoft 365 Copilot"}  # On every new Windows 11.
 LINUX_DESKTOP = {"cursor": "Cursor", "claude-desktop": "Claude", "claude": "Claude", "windsurf": "Windsurf",
                  "lm-studio": "LM Studio", "lmstudio": "LM Studio", "jan": "Jan", "msty": "Msty", "zed": "Zed",
                  "dev.zed.zed": "Zed", "warp": "Warp", "ollama": "Ollama", "antigravity": "Antigravity",
