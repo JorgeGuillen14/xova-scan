@@ -10,7 +10,8 @@ import shlex
 import tempfile
 
 UNSEEN = '"$XOVA_UNSEEN"'  # A name that no shell has, so erase.py reads it as unknown.
-DEPTH = 5
+DEPTH = 10
+_MARK = re.compile(r"`.|'[^']*'|\"(?:[^\"`]|`.)*\"|[()]", re.S)
 
 
 class TooDeep(Exception):
@@ -53,7 +54,8 @@ def _said(word, cmd, path=False):
 
 _VALUE = re.compile(r"\$\{[^{}]{0,200}\}|\$env:\w+|\$[\w:]+(?:\.\w+)*", re.I)
 # A command that gives these folders another meaning. After it nobody knows where they are.
-_MOVED = re.compile(r"\$\{?(?:env:(?:temp|tmp|userprofile)|home)\}?\s*[+]?=|(?:\b(?:set-item|si|set-content|sc|new-item|ni|set-variable|sv)\b[^\n;|]*|setenvironmentvariable\([^)]*)\b(?:temp|tmp|userprofile|home)\b", re.I)
+_MOVED = re.compile(r"\$\{?(?:env:(?:temp|tmp|userprofile)|home)\}?\s*(?:,\s*\$[\w:]+\s*){0,5}[+]?=|\b(?:set-item|si|set-content|sc|new-item|ni|set-variable|sv|copy-item|cpi|rename-item|rni)\s+(?:-\w+\s+){0,3}[\"']?"
+                    r"(?:env:[\\/]?(?:temp|tmp|userprofile)|home)\b|setenvironmentvariable\(\s*[\"'](?:temp|tmp|userprofile)\b", re.I)
 _CMD_MOVED = re.compile(r"\bsetx?\s+(?:/\w\s+)*\"?(?:temp|tmp|userprofile)\b", re.I)
 _FOLDERS = re.compile(r"\$\{?(?:env:(?:temp|tmp|userprofile)|home)\b\}?", re.I)
 _CMD_FOLDERS = re.compile(r"([%!])(?:temp|tmp|userprofile)\1", re.I)
@@ -63,6 +65,7 @@ _MADE_AGAIN = re.compile(r"(?:\$\{?[\w:]+\}?|%~dp0)[\\/]*(node_modules|__pycache
 _CMD_VALUE = re.compile(r"%[\w()]{2,60}%|![\w()]{1,60}!|%%?~?[a-z]{0,5}(?![\w%])", re.I)
 _DELETED = re.compile(r"\s*(?:\$true\s*)?\)", re.I)
 _REMOVE = {"remove-item", "ri", "rd", "rmdir", "del", "erase", "rm", "clear-content", "clc"}
+_WRITES = re.compile(r"\[(?:system\.)?io\.file\]::(?:write|append)all\w+$")
 _DISK = {"format-volume", "clear-disk", "format", "initialize-disk", "stop-computer", "restart-computer"}
 _WRITE = {"set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni", "tee-object"}
 _COPY = {"copy-item": "cp", "cpi": "cp", "copy": "cp", "cp": "cp", "xcopy": "cp", "move-item": "mv", "mi": "mv", "move": "mv", "mv": "mv", "ren": "mv", "rename-item": "mv", "rni": "mv"}
@@ -180,14 +183,19 @@ def _read(text, cmd, depth):
             before = "".join(now).lower()
             if not quoted and (re.search(r"\[(?:system\.)?io\.(?:file|directory)\]::delete$", before) or before.endswith(".delete") and _DELETED.match(text, at + 1, at + 200)):
                 words, now = [Word("remove-item")], []
-            elif c == "(" and now and now[-1][-1:] == "$":
-                now.append("_")  # What stands in brackets gives a part of this word, and nobody knows it here.
-            elif c == "(" and (words or target):
-                word()
-                (writes if target else words).append(Word("$_"))
-                target = False
+            elif c == "{" and re.search(r"\$$|[\w./^~-]@$", before):  # ${name}, or a place in Git's history.
+                close = text.find("}", at)
+                now.append(text[at:close + 1 if close >= 0 else size])
+                at = close + 1 if close >= 0 else size
+                continue
+            elif c == "(" and (words or now or target) and not _WRITES.search(before):
+                close = _close(text, at + 1)  # It runs first, and gives a part of this word that nobody knows here.
+                inner.append(text[at + 1:close])
+                now.append("{_}" if before.endswith("$") else "${_}")
+                live, at = True, close + 1
+                continue
             kind = "@" if before.endswith("@") and c == "{" else c
-            if c == "(" and not quoted and re.search(r"\[(?:system\.)?io\.file\]::(?:write|append)all\w+$", before):
+            if c == "(" and not quoted and _WRITES.search(before):
                 words, now = [Word("set-content")], []  # What follows is its file.
             else:
                 end("(")
@@ -217,11 +225,12 @@ def _read(text, cmd, depth):
 
 
 def _close(text, at):
+    """Where the bracket ends that opened before "at". Brackets in quotes do not count."""
     level = 1
-    for n in range(at, len(text)):
-        level += (text[n] == "(") - (text[n] == ")")
+    for found in _MARK.finditer(text, at):
+        level += (found[0] == "(") - (found[0] == ")")
         if not level:
-            return n
+            return found.start()
     return len(text)
 
 
@@ -283,7 +292,7 @@ def _bare(words):
     return words
 
 
-def posix(text, cmd=False, depth=0):
+def posix(text, cmd=False, depth=0, perhaps=""):
     """The same work as a POSIX command line."""
     lines, last, chain = [], None, 0
     if (_CMD_MOVED if cmd else _MOVED).search(text):
@@ -297,8 +306,8 @@ def posix(text, cmd=False, depth=0):
     for link, called, words, inner, writes, around in _read(text, cmd, depth):
         if not link:
             chain = len(lines)
-        lines[chain:chain] = [posix(part, cmd, depth + 1) for part in inner]  # Before the whole chain, so what is piped still reaches its reader.
-        said = _one(words, called, last if link == "|" else None, cmd, depth, around, filled)
+        lines[chain:chain] = [posix(part, cmd, depth + 1, perhaps or around or "(") for part in inner]  # Before the whole chain, so what is piped still reaches its reader.
+        said = _one(words, called, last if link == "|" else None, cmd, depth, around or perhaps, filled)
         for target in map(filled, writes):
             said += " > " + ("/dev/null" if target.low in ("$null", "nul") else _said(target, cmd, True))
         if link and lines:
@@ -352,8 +361,10 @@ def _one(words, called, before, cmd, depth, around="", filled=lambda word: word)
         where = [w for w in _names(rest, cmd) or [] if not cmd or w.low != "/d"][:1]
         if cmd and not where:
             return "true"  # It only says where it is.
+        # Without /d, cmd stays on the drive where it is.
+        perhaps = perhaps or cmd and not any(w.low == "/d" for w in rest) and re.match(r"[%!]|[a-z]:", where[0].low) is not None
         return "false || " * perhaps + ("pushd " if name.startswith("push") else "cd ") + " ".join(_said(w, cmd, True) for w in where)
-    if name in ("popd", "pop-location", "endlocal"):
+    if name in ("popd", "pop-location", "endlocal") or re.fullmatch(r"[a-z]:", name):
         return "cd " + UNSEEN
     if name in _COPY and (not cmd or name in ("copy", "move", "ren", "xcopy")):
         to = []

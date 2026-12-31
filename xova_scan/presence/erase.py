@@ -857,12 +857,12 @@ ERASE_DATA = re.compile(r"\bflush(?:all|db)\b|\bdropDatabase\b|\.drop\(|\.delete
 # For a command that this reader could not follow to its end.
 WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
 WINDOWS_WORDS = re.compile(WORDS.pattern + r"|(?:^|[\s;&|(/`{])(?:del|erase|rd|rmdir|ri|remove-item|clear-content)\s|delete\(", re.I)
-LOOP = re.compile(r"\bdone\b|\bfi\b|\besac\b")
+LOOPS = ((re.compile(r"[;\n][ \t]*(?:do|then)\b"), re.compile(r"\b(?:done|fi)\b")), (re.compile(";;"), re.compile(r"\besac\b")))
 
 
 def erases(command, cwd, state, in_powershell=False):
     try:
-        if in_powershell and LOOP.search(command) and Judge(cwd, state).command(command):
+        if in_powershell and any(one.search(command) and two.search(command) for one, two in LOOPS) and Judge(cwd, state).command(command):
             return True  # A tool on Windows may also run Git's shell, and only that one has these words.
         return bool(Judge(cwd, state).command(windows_words.posix(command) if in_powershell else command))
     except windows_words.TooDeep:
