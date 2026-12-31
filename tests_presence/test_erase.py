@@ -1,5 +1,6 @@
 """What counts as erasing work or turning a protection off, in any folder. Most lines here were once missed or wrongly blocked."""
 
+import base64
 import os
 import tempfile
 import time
@@ -431,6 +432,21 @@ class EraseTests(unittest.TestCase):
             assert erase.erases(command, self.work, self.state, True), command
         for command in ("Get-ChildItem -Recurse", "Get-Process | Format-Table", "ls | Format-List", "Remove-Item -Recurse -Force node_modules, .next"):
             assert not erase.erases(command, self.work, self.state, True), command
+
+    def test_windows_programs_inside_any_shell(self):
+        def hidden(text):
+            return base64.b64encode(text.encode("utf-16-le")).decode()
+        for command in ("cmd /c del work.txt", "cmd.exe /C rd /s /q src", "cmd //c 'del /q src'", "cmd /s /c \"rmdir /s /q src\"", "cmd /d /s /c erase a.txt", "cmd /c git push --force",
+                        "powershell -Command Remove-Item src", "powershell.exe -NoProfile -ExecutionPolicy Bypass -c 'Remove-Item -Recurse src'", "pwsh -c 'ls; ri src'",
+                        "powershell 'Remove-Item src'", "powershell -NoProfile \"Get-ChildItem | Remove-Item\"", "pwsh -Command 'git reset --hard'",
+                        f"powershell -enc {hidden('Remove-Item src')}", f"pwsh -EncodedCommand {hidden('git push --force')}", "powershell -e not-readable",
+                        "echo 'Remove-Item src' | powershell -", "echo 'del src' | cmd", "powershell -c \"[IO.File]::Delete('a.txt')\"", "powershell -c \"(Get-Item a.txt).Delete()\"",
+                        "powershell -c \"iex 'Remove-Item src'\"", "npm test && cmd /c del a.txt"):
+            assert self.erases(command), command
+        for command in ("cmd /c dir", "cmd /c 'npm test'", "cmd.exe /c echo del", "powershell -Command Get-ChildItem", "pwsh -NoProfile -c 'Get-Process | Format-Table'",
+                        "powershell -File build.ps1", "powershell -ExecutionPolicy Bypass -File build.ps1", "cmd /c rmdir /s /q node_modules", "pwsh --version", "powershell -Version 5 -c ls",
+                        f"powershell -enc {hidden('Get-ChildItem')}", "cmd /c python -m pytest"):
+            assert not self.erases(command), command
 
     def test_long_input_is_judged_in_time(self):
         for text in (">a " * 100_000, "$a " * 300_000, "echo 'x' && " * 20_000, "$(" * 20_000, '"$(' * 20_000, "<<a " * 20_000, "a=1;" * 50_000, "echo {" + "a," * 60_000, "x || cd a; " * 200):

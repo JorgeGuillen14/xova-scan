@@ -70,6 +70,28 @@ class EverywhereTests(PresenceCase):
                 assert self.blocked(command, tool=tool), (tool, command)
         assert self.blocked("*** Begin Patch\n*** Delete File: a.py\n*** End Patch", tool="codex", name="apply_patch")
 
+    def test_codex_on_windows_speaks_powershell_under_the_name_bash(self):
+        for command in ("Remove-Item -Recurse src", "del /q notes.txt", "rd /s /q src"):
+            values = {"command": command}
+            with patch.object(everywhere.os, "name", "nt"):
+                assert everywhere.dangerous("Bash", values, self.other, self.home, "codex"), command
+                assert not everywhere.dangerous("Bash", {"command": "Get-ChildItem"}, self.other, self.home, "codex")
+            if os.name != "nt":
+                assert not everywhere.dangerous("Bash", values, self.other, self.home, "codex"), command
+
+    def test_a_settings_file_from_windows_comes_back_byte_for_byte(self):
+        self.turn_on("claude-code")
+        path = self.home / ".claude/settings.json"
+        everywhere.disconnect(self.client)
+        before = b'{\r\n  "model": "opus"\r\n}\r\n'
+        path.write_bytes(before)
+        self.turn_on("claude-code")
+        written = path.read_bytes()
+        assert b"PreToolUse" in written and written.count(b"\n") == written.count(b"\r\n")
+        assert self.turn_on("claude-code")["claude-code"]["checks"] == "current" and path.read_bytes() == written
+        everywhere.disconnect(self.client)
+        assert path.read_bytes() == before
+
     def test_ordinary_work_gets_no_opinion_and_never_opens_the_records(self):
         self.client.vault.close()
         with patch("xova_scan.presence.vault.Vault", side_effect=AssertionError("opened")):
