@@ -191,7 +191,7 @@ def _read(text, cmd, depth):
             elif c == "(" and (words or now or target) and not _WRITES.search(before):
                 close = _close(text, at + 1)  # It runs first, and gives a part of this word that nobody knows here.
                 inner.append(text[at + 1:close])
-                if not quoted and (before or words[-1:] and words[-1].low or "").endswith("param"):  # The names of a block's values. Its work begins after them.
+                if not quoted and re.search(r"(?:^|\])param$", before or words[-1:] and words[-1].low or ""):  # The names of a block's values. Its work begins after them.
                     now, at = [], close + 1
                     end("\n")
                     continue

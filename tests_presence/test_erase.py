@@ -509,7 +509,7 @@ POWERSHELL_BLOCKED = [
     "sed -i 's/a/b/' $(x) ~/.claude/settings.json", "git push origin (git branch --show-current) --force", "git -C (Get-Location) clean -fd", "Copy-Item (x) ~/.claude/settings.json",
     "git push origin $(echo ')') --force", "echo (rm src)", "ls -Path (Remove-Item src) -Force", "echo $(rm src) a", "$x = $(rm src)", "& { param($p) rm $p } src", "& { param ($p) rm $p } src", "& { param([string]$p) git -C $p reset --hard } .",
     "& { [CmdletBinding()] param($p) rm $p } src", "Invoke-Command -ScriptBlock { param($p) Remove-Item $p -Recurse } -ArgumentList 'src'", "function Clean { param($p) Remove-Item $p }",
-    "Start-Job -ScriptBlock { param($d) Remove-Item -Recurse -Force $d } -ArgumentList src", "param($p = (rm src))", "cd $env:TEMP; C:; rm src", "$x -and (cd $env:TEMP); rm src", "$env:TEMP,$x='src',1; rm $env:TEMP/a", "Set-Item Env:TEMP src; rm $env:TEMP/a",
+    "Start-Job -ScriptBlock { param($d) Remove-Item -Recurse -Force $d } -ArgumentList src", "param($p = (rm src))", "git push --param (x) --force", "cd $env:TEMP; C:; rm src", "$x -and (cd $env:TEMP); rm src", "$env:TEMP,$x='src',1; rm $env:TEMP/a", "Set-Item Env:TEMP src; rm $env:TEMP/a",
     "New-Item -Path Env:TEMP -Value src -Force; rm $env:TEMP/a", "if ($a) { ls (cd $env:TEMP) }; rm src", "((((((((((((rm src))))))))))))"]
 POWERSHELL_ALLOWED = [
     "git commit -m \"Fix crash (rm of empty list)\"", "rg '(rm|del)' .", "@'\ndel x\n'@ | python -", "git commit -m \"one\nformat the code\nrm it\"", "python -c \"d={}; del d\"",
