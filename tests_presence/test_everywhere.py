@@ -70,6 +70,15 @@ class EverywhereTests(PresenceCase):
                 assert self.blocked(command, tool=tool), (tool, command)
         assert self.blocked("*** Begin Patch\n*** Delete File: a.py\n*** End Patch", tool="codex", name="apply_patch")
 
+    def test_cursor_on_windows_may_speak_powershell_or_the_shell_of_git(self):
+        def judged(command):
+            return everywhere.dangerous("Shell", {"command": command}, self.other, self.home, "cursor") or everywhere.dangerous("Bash", {"command": command}, self.other, self.home, "cursor")
+        with patch.object(everywhere, "WINDOWS", True):
+            for command in ("Remove-Item -Recurse src", "rm -rf src", 'for f in *; do rm -rf "$f"; done', "cd src && rm -rf ."):
+                assert judged(command), command
+            for command in ("Get-ChildItem", 'for f in *; do echo "$f"; done', 'git commit -m "fix (rm of empty list)"'):
+                assert not judged(command), command
+
     def test_codex_on_windows_speaks_powershell_under_the_name_bash(self):
         for command in ("Remove-Item -Recurse src", "del /q notes.txt", "rd /s /q src"):
             values = {"command": command}

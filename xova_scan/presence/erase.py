@@ -27,7 +27,7 @@ MADE_AGAIN_NAMES = MADE_AGAIN | {"*.pyc", "*.pyo", ".coverage", ".eslintcache", 
 # Options of these programs that take a separate value, before the command that they start.
 WRAPPERS = {"command": "", "builtin": "", "exec": "a", "nohup": "", "caffeinate": "tw", "stdbuf": "ioe", "nice": "n", "env": "uCSP", "timeout": "sk",
             "gtimeout": "sk", "sudo": "ugpCThDR", "doas": "uC", "xargs": "InPLEJRsad", "parallel": "jNnIaS", "ionice": "cnp", "arch": "", "script": "tT",
-            "time": "of", "watch": "n", "flock": "wE", "setsid": "", "chronic": ""}
+            "time": "of", "watch": "n", "flock": "wE", "setsid": "", "chronic": "", "wsl": "du"}
 LONG = {"--signal", "--kill-after", "--user", "--group", "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file", "--adjustment",
         "--unset", "--chdir", "--jobs", "--interval", "--format", "--output", "--package", "--host", "--prompt", "--class", "--classdata"}
 FIRST = {"timeout", "gtimeout", "script", "flock"}  # Their first plain word is not the command.
@@ -517,8 +517,10 @@ class Judge:
             return self.wrapped(program, args, each, depth)
         if program in SHELLS:
             return self.shell(args, each, depth)
-        if program == "winpty":
-            return self.one(args, each, depth + 1)
+        if program in ("winpty", "start"):  # As Git's shell on Windows knows them.
+            return self.one(args[next((n for n, a in enumerate(args) if a and a[0] != "/"), len(args)):], each, depth + 1)
+        if program == "robocopy":
+            return any(a.lower() in ("/mir", "/purge") for a in args) and self.gone(args[1:2])
         if program in ("cmd", "powershell", "pwsh"):
             return self.windows(program, args, each, depth)
         if program in ("eval", "trap"):
@@ -853,11 +855,17 @@ class Judge:
 
 ERASE_DATA = re.compile(r"\bflush(?:all|db)\b|\bdropDatabase\b|\.drop\(|\.deleteMany\(\s*(?:\{\s*\}\s*)?\)", re.I)
 # For a command that this reader could not follow to its end.
-WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred|del|erase|rd|rmdir|ri|remove-item|clear-content)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
+WORDS = re.compile(r"(?:^|[\s;&|(/`])(?:rm|rimraf|unlink|shred)\s|\s-delete\b|push\s[^\n;|&]*(?:-f\b|--force)|reset\s+--hard|clean\s+-\w*f", re.I)
+WINDOWS_WORDS = re.compile(WORDS.pattern + r"|(?:^|[\s;&|(/`{])(?:del|erase|rd|rmdir|ri|remove-item|clear-content)\s|delete\(", re.I)
+LOOP = re.compile(r"\bdone\b|\bfi\b|\besac\b")
 
 
 def erases(command, cwd, state, in_powershell=False):
     try:
+        if in_powershell and LOOP.search(command) and Judge(cwd, state).command(command):
+            return True  # A tool on Windows may also run Git's shell, and only that one has these words.
         return bool(Judge(cwd, state).command(windows_words.posix(command) if in_powershell else command))
-    except Exception:  # Too long, too deep or broken. A fault in this reader must not let a deletion through.
-        return WORDS.search(command) is not None
+    except windows_words.TooDeep:
+        return True
+    except Exception:  # Too long or broken. A fault in this reader must not let a deletion through.
+        return (WINDOWS_WORDS if in_powershell else WORDS).search(command) is not None

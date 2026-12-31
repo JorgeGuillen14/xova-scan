@@ -40,8 +40,11 @@ def _said(word, cmd, path=False):
     for found in (_CMD_VALUE if cmd else _VALUE).finditer(text):
         if found.start() > at:
             out.append(shlex.quote(text[at:found.start()]))
-        name = re.sub(r"^\$(?:env:)?|[%!{}]", "", found[0].lower().replace("${env:", "${"))
-        out.append(shlex.quote(tempfile.gettempdir()) if name in ("temp", "tmp") and not found.start() else '"$HOME"' if name in ("home", "userprofile") and not found.start() else UNSEEN)
+        name = re.sub(r"[%!{}$]", "", found[0].lower())
+        if found.start() or cmd and found[0][0] not in "%!":
+            name = ""
+        out.append(shlex.quote(tempfile.gettempdir()) if name in (("temp", "tmp") if cmd else ("env:temp", "env:tmp"))
+                   else '"$HOME"' if name in (("userprofile",) if cmd else ("home", "env:userprofile")) else UNSEEN)
         at = found.end()
     if at < len(text) or not out:
         out.append(shlex.quote(text[at:]))
@@ -49,11 +52,19 @@ def _said(word, cmd, path=False):
 
 
 _VALUE = re.compile(r"\$\{[^{}]{0,200}\}|\$env:\w+|\$[\w:]+(?:\.\w+)*", re.I)
+# A command that gives these folders another meaning. After it nobody knows where they are.
+_MOVED = re.compile(r"\$\{?(?:env:(?:temp|tmp|userprofile)|home)\}?\s*[+]?=|(?:\b(?:set-item|si|set-content|sc|new-item|ni|set-variable|sv)\b[^\n;|]*|setenvironmentvariable\([^)]*)\b(?:temp|tmp|userprofile|home)\b", re.I)
+_CMD_MOVED = re.compile(r"\bsetx?\s+(?:/\w\s+)*\"?(?:temp|tmp|userprofile)\b", re.I)
+_FOLDERS = re.compile(r"\$\{?(?:env:(?:temp|tmp|userprofile)|home)\b\}?", re.I)
+_CMD_FOLDERS = re.compile(r"([%!])(?:temp|tmp|userprofile)\1", re.I)
+_GIVEN = re.compile(r"\$(\w+)\s*=\s*(['\"])([^'\"\n]{1,500})\2")
+_DRIVE = re.compile(r"(?:env|alias|function|variable):", re.I)  # Names inside PowerShell, not files.
+_MADE_AGAIN = re.compile(r"(?:\$\{?[\w:]+\}?|%~dp0)[\\/]*(node_modules|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.turbo|\.parcel-cache)", re.I)
 _CMD_VALUE = re.compile(r"%[\w()]{2,60}%|![\w()]{1,60}!|%%?~?[a-z]{0,5}(?![\w%])", re.I)
 _DELETED = re.compile(r"\s*(?:\$true\s*)?\)", re.I)
 _REMOVE = {"remove-item", "ri", "rd", "rmdir", "del", "erase", "rm", "clear-content", "clc"}
 _DISK = {"format-volume", "clear-disk", "format", "initialize-disk", "stop-computer", "restart-computer"}
-_WRITE = {"set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni"}
+_WRITE = {"set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni", "tee-object"}
 _COPY = {"copy-item": "cp", "cpi": "cp", "copy": "cp", "cp": "cp", "xcopy": "cp", "move-item": "mv", "mi": "mv", "move": "mv", "mv": "mv", "ren": "mv", "rename-item": "mv", "rni": "mv"}
 _GO = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
 # Options with a separate value that is no file to delete.
@@ -65,11 +76,11 @@ _BLOCKS = {"if", "else", "elseif", "for", "foreach", "while", "do", "switch", "t
 
 
 def _read(text, cmd, depth):
-    """[(what stands before it, words, texts inside it, files that it writes)] for each command."""
+    """[(what stands before it, whether "&" calls it, words, texts inside it, files that it writes, the kinds of brackets around it)] for each command."""
     if depth > DEPTH:
         raise TooDeep
     found, words, inner, writes = [], [], [], []
-    link, now, quoted, began, live, called, target, groups = "", [], False, False, True, False, False, 0
+    link, now, quoted, began, live, called, target, around = "", [], False, False, True, False, False, []
     at, size = 0, len(text)
 
     def word():
@@ -87,14 +98,14 @@ def _read(text, cmd, depth):
         nonlocal words, inner, writes, link, called, target
         word()
         if words or inner or writes:
-            found.append((link, called, words, inner, writes))
+            found.append((link, called, words, inner, writes, "".join(around[-2:])))
             link = ""
         words, inner, writes, called, target = [], [], [], False, False
         link = new if new in ("|", "&&", "||") else "" if link == "" else link if not found else ""
 
     while at < size:
         c = text[at]
-        if c in " \t\r\f\v\u00a0" or c == "," and not cmd:
+        if c in " \t\r\f\v\u00a0" or c == "," or c == ";" and cmd:
             word()
             at += 1
         elif c == "\n":
@@ -107,11 +118,11 @@ def _read(text, cmd, depth):
                 continue
             now.append(after)
             at += 2
-        elif not cmd and c == "@" and not now and (opened := re.compile(r"@(['\"])[ \t]{0,99}\r?\n").match(text, at)):
+        elif not cmd and c == "@" and (not now or now[-1][-1:] == "=") and (opened := re.compile(r"@(['\"])[ \t]{0,99}\r?\n").match(text, at)):
             mark = opened[1]
             stop = text.find("\n" + mark + "@", opened.end() - 1)
             body = text[opened.end():stop if stop >= 0 else size]
-            now, began, quoted, live = [body], True, True, mark == '"'
+            now, began, quoted, live = [*now, body], not now, True, mark == '"'
             if live:
                 _parts(body, inner)
             at = stop + 3 if stop >= 0 else size
@@ -157,7 +168,7 @@ def _read(text, cmd, depth):
                 at += 2
             else:
                 target = True
-        elif c in "|&;\n" and not (cmd and c == ";"):
+        elif c in "|&;\n":
             two = text[at:at + 2]
             if c == "&" and not cmd and two != "&&" and not words and not now:
                 called = True
@@ -169,22 +180,34 @@ def _read(text, cmd, depth):
             before = "".join(now).lower()
             if not quoted and (re.search(r"\[(?:system\.)?io\.(?:file|directory)\]::delete$", before) or before.endswith(".delete") and _DELETED.match(text, at + 1, at + 200)):
                 words, now = [Word("remove-item")], []
-            end("(")
+            elif c == "(" and now and now[-1][-1:] == "$":
+                now.append("_")  # What stands in brackets gives a part of this word, and nobody knows it here.
+            elif c == "(" and (words or target):
+                word()
+                (writes if target else words).append(Word("$_"))
+                target = False
+            kind = "@" if before.endswith("@") and c == "{" else c
+            if c == "(" and not quoted and re.search(r"\[(?:system\.)?io\.file\]::(?:write|append)all\w+$", before):
+                words, now = [Word("set-content")], []  # What follows is its file.
+            else:
+                end("(")
+            around.append(kind)
             at += 1
         elif c in ")}" and not cmd:
             end(")")
+            around = around[:-1]
             at += 1
         elif cmd and c == "(" and not now and (not words or words[0].low.lstrip("@") in ("if", "for", "do", "else", "call")):
             if words and words[0].low.lstrip("@") == "for" and words[-1].low == "in":
                 stop = text.find(")", at)
                 at = size if stop < 0 else stop + 1
             else:
-                groups += 1
                 end("(")
+                around.append("(")
                 at += 1
-        elif cmd and c == ")" and groups:
-            groups -= 1
+        elif cmd and c == ")" and around:
             end(")")
+            around.pop()
             at += 1
         else:
             now.append(c)
@@ -221,6 +244,8 @@ def _names(words, cmd):
             if len(name) > 1 and "whatif".startswith(name) or name == "wi":
                 if value not in ("$false", "0"):
                     return None
+            if glued and value and not re.fullmatch(r"\$(?:true|false)", value) and not (name in _SHORT or len(name) > 2 and any(full.startswith(name) for full in _VALUED)):
+                names.append(Word(word.text.partition(":")[2], word.quoted, False, word.live))
             skip = not glued and (name in _SHORT or len(name) > 2 and any(full.startswith(name) for full in _VALUED))
         elif not word.began and (word.text.startswith("/") if cmd else re.fullmatch(r"/[a-z](?::\S*)?", word.low)):
             continue
@@ -230,7 +255,9 @@ def _names(words, cmd):
 
 
 def _bare(words):
-    """What cmd runs after its own words: if exist a, for ... do, else, call, @."""
+    """What cmd runs after its own words: if exist a, for ... do, else, call, @. At most a few of them stand together."""
+    if len(words) > 200 and len({w.low for w in words[:100]}) < 4:
+        raise TooDeep
     while words:
         first = words[0]
         low = first.low
@@ -258,11 +285,21 @@ def _bare(words):
 
 def posix(text, cmd=False, depth=0):
     """The same work as a POSIX command line."""
-    lines, last = [], None
-    for link, called, words, inner, writes in _read(text, cmd, depth):
-        lines += [posix(part, cmd, depth + 1) for part in inner]
-        said = _one(words, called, last if link == "|" else None, cmd, depth)
-        for target in writes:
+    lines, last, chain = [], None, 0
+    if (_CMD_MOVED if cmd else _MOVED).search(text):
+        text = (_CMD_FOLDERS if cmd else _FOLDERS).sub("%xova_unseen%" if cmd else "$xova_unseen", text)
+    given = {} if cmd else {name.lower(): (value, mark) for name, mark, value in _GIVEN.findall(text[:200_000])}
+
+    def filled(word):
+        """A file that is written, with the value that the text gave its name before."""
+        held = given.get(word.text[1:].lower()) if word.live and word.text[:1] == "$" else None
+        return Word(held[0], True, True, held[1] == '"') if held else word
+    for link, called, words, inner, writes, around in _read(text, cmd, depth):
+        if not link:
+            chain = len(lines)
+        lines[chain:chain] = [posix(part, cmd, depth + 1) for part in inner]  # Before the whole chain, so what is piped still reaches its reader.
+        said = _one(words, called, last if link == "|" else None, cmd, depth, around, filled)
+        for target in map(filled, writes):
             said += " > " + ("/dev/null" if target.low in ("$null", "nul") else _said(target, cmd, True))
         if link and lines:
             lines[-1] += f" {link} {said}"
@@ -272,15 +309,19 @@ def posix(text, cmd=False, depth=0):
     return "\n".join(lines)
 
 
-def _one(words, called, before, cmd, depth):
+def _one(words, called, before, cmd, depth, around="", filled=lambda word: word):
+    perhaps = bool(around)  # In brackets it may run later, or never.
     if cmd:
-        words = _bare(words)
-    while words and not cmd and not words[0].began and words[0].low in ("return", "throw", "."):
-        words, called = words[1:], called or words[0].text == "."
+        bare = _bare(words)
+        perhaps, words = perhaps or len(bare) < len(words), bare
+    at = 0
+    while at < len(words) and not cmd and not words[at].began and words[at].low in ("return", "throw", "."):
+        called, at = called or words[at].text == ".", at + 1
+    words = words[at:]
     if words and not cmd and not words[0].quoted and (kept := re.match(r"\$[\w:.]+[-+*/]?=(?!=)", words[0].text)):
         rest = words[0].text[kept.end():]
         words = ([Word(rest)] if rest else []) + words[1:]
-    elif len(words) > 1 and not cmd and words[0].text.startswith("$") and re.fullmatch(r"[-+*/]?=", words[1].text):
+    elif len(words) > 1 and not cmd and (words[0].text.startswith("$") or around[-1:] == "@") and re.fullmatch(r"[-+*/]?=", words[1].text):
         words = words[2:]
     if not words:
         return "true"
@@ -290,32 +331,50 @@ def _one(words, called, before, cmd, depth):
     name = re.split(r"[\\/]", first.low)[-1].removesuffix(".exe")
     if cmd and (glued := re.match(r"(del|erase|rd|rmdir|format)/", first.low)):
         name = glued[1]
+    if not cmd and before is not None and name in ("foreach-object", "%", "foreach") and any(w.low == "delete" for w in rest):
+        return "rm -- " + UNSEEN
     if name in _BLOCKS and not called:
         return "true"
     if name in _REMOVE and not (cmd and name in ("rm", "ri", "clc", "remove-item", "clear-content")):
         names = _names(rest, cmd)
         if names is None or cmd and any(w.text == "/?" for w in rest):
             return "true"
-        return "rm -- " + (" ".join(_said(w, cmd, True) for w in names) or UNSEEN)
+        files = [w for w in names if cmd or not _DRIVE.match(w.text)]
+        if names and not files:
+            return "true"
+        # A cache keeps its name in a folder that nobody knows here. PowerShell never splits a value at its spaces.
+        return "rm -- " + (" ".join(again[1] if w.live and (again := _MADE_AGAIN.fullmatch(w.text)) else _said(w, cmd, True) for w in files) or UNSEEN)
     if name in _DISK:
         return "mkfs x"
     if name == "clear-recyclebin":
         return "rm -- " + UNSEEN
     if name in _GO:
-        return "cd " + " ".join(_said(w, cmd, True) for w in (_names(rest, cmd) or [])[:1])
+        where = [w for w in _names(rest, cmd) or [] if not cmd or w.low != "/d"][:1]
+        if cmd and not where:
+            return "true"  # It only says where it is.
+        return "false || " * perhaps + ("pushd " if name.startswith("push") else "cd ") + " ".join(_said(w, cmd, True) for w in where)
+    if name in ("popd", "pop-location", "endlocal"):
+        return "cd " + UNSEEN
     if name in _COPY and (not cmd or name in ("copy", "move", "ren", "xcopy")):
-        return f"{_COPY[name]} -- " + " ".join(_said(w, cmd, True) for w in _names(rest, cmd) or [])
+        to = []
+        for n, w in enumerate(rest):  # -Destination may stand before the others.
+            option, glued, value = w.text.partition(":")
+            if not cmd and not w.began and len(option) > 3 and "-destination".startswith(option.lower()):
+                to, rest = ([Word(value, w.quoted, False, w.live)], rest[:n] + rest[n + 1:]) if glued else (rest[n + 1:n + 2], rest[:n] + rest[n + 2:])
+                break
+        names = (_names(rest, cmd) or []) + to
+        return f"{_COPY[name]} -- " + " ".join(_said(w, cmd, True) for w in names[:-1] + list(map(filled, names[-1:])))
     if cmd:
         if name == "start":  # start "a title" /wait program its words
             rest = rest[1:] if rest and rest[0].began else rest
-            while rest and rest[0].text.startswith("/"):
-                rest = rest[1:]
-            return _plain(rest, cmd)
+            at = next((n for n, w in enumerate(rest) if not w.text.startswith("/")), len(rest))
+            return _one(rest[at:], False, None, True, depth, around) if rest[at:at + 1] and rest[at].low != "start" else _plain(rest[at:], cmd)
         return _plain([Word(name, live=False)] + rest, cmd)
     if name in _WRITE:
-        return "touch -- " + " ".join(_said(w, cmd, True) for w in (_names(rest, cmd) or [])[:1])
-    if name in ("foreach-object", "%", "foreach") and any(w.low == "delete" for w in rest):
-        return "rm -- " + UNSEEN
+        names = _names(rest, cmd) or []
+        if name in ("new-item", "ni") and len(names) > 1 and any(w.low in ("-name", "-n") for w in rest):
+            return "touch -- " + _said(names[0], cmd, True) + "/" + _said(names[1], cmd, True)
+        return "touch -- " + " ".join(_said(filled(w), cmd, True) for w in names[:1])
     if name in ("invoke-expression", "iex"):
         parts = [w for w in rest if w.began or not w.text.startswith("-")] or before or []
         return posix(" ".join(w.text for w in parts), cmd, depth + 1)
@@ -339,9 +398,9 @@ def _plain(words, cmd):
 # ---- What cmd.exe and PowerShell are started with.
 
 _OPTIONS = {"command": "c", "encodedcommand": "e", "file": "f", "noprofile": "", "nologo": "", "noninteractive": "", "noexit": "", "sta": "", "mta": "", "login": "",
-            "interactive": "", "help": "", "commandwithargs": "c", "executionpolicy": "v", "windowstyle": "v", "outputformat": "v", "inputformat": "v", "version": "v",
-            "configurationname": "v", "configurationfile": "v", "workingdirectory": "v", "settingsfile": "v", "custompipename": "v", "psconsolefile": "v"}
-_ALIAS = {"ec": "encodedcommand", "ep": "executionpolicy", "ex": "executionpolicy", "cwa": "commandwithargs", "wd": "workingdirectory", "of": "outputformat", "if": "inputformat"}
+            "help": "", "commandwithargs": "c", "executionpolicy": "v", "windowstyle": "v", "outputformat": "v", "inputformat": "v", "version": "v",
+            "configurationname": "v", "configurationfile": "v", "workingdirectory": "v", "settingsfile": "v", "custompipename": "v", "psconsolefile": "v", "interactive": ""}
+_ALIAS = {"ec": "encodedcommand", "ep": "executionpolicy", "ex": "executionpolicy", "cwa": "commandwithargs", "wd": "workingdirectory", "of": "outputformat", "if": "inputformat", "i": "interactive"}
 
 
 def _option(word):
@@ -379,7 +438,7 @@ def started(program, args):
             rest = args[at:] if kind else args[at - 1:]
             if rest == ["-"]:
                 return "fed", None
-            if kind is None and arg.lower().endswith(".ps1"):
+            if kind is None and re.fullmatch(r"[^\s;|&]+\.ps1", arg, re.I):
                 return None
             return "text", " ".join(rest)
     return "fed", None
